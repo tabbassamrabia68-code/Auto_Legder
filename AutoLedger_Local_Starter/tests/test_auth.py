@@ -21,24 +21,27 @@ from backend.security import (
 )
 
 
-def _ensure_test_business_membership(user_id: int, role_name: str) -> int:
+def _ensure_test_business_membership(
+    user_id: int, role_name: str, business_id: int | None = None
+) -> int:
     connection = get_connection()
     try:
         with connection:
             with connection.cursor() as cursor:
-                cursor.execute(
-                    "SELECT business_id FROM businesses WHERE business_name = %s",
-                    ("AutoLedger auth test business",),
-                )
-                business = cursor.fetchone()
-                if business is None:
+                if business_id is None:
                     cursor.execute(
-                        "INSERT INTO businesses (business_name) VALUES (%s) RETURNING business_id",
+                        "SELECT business_id FROM businesses WHERE business_name = %s",
                         ("AutoLedger auth test business",),
                     )
-                    business_id = cursor.fetchone()[0]
-                else:
-                    business_id = business[0]
+                    business = cursor.fetchone()
+                    if business is None:
+                        cursor.execute(
+                            "INSERT INTO businesses (business_name) VALUES (%s) RETURNING business_id",
+                            ("AutoLedger auth test business",),
+                        )
+                        business_id = cursor.fetchone()[0]
+                    else:
+                        business_id = business[0]
                 cursor.execute("SELECT role_id FROM roles WHERE role_name = %s", (role_name,))
                 role_id = cursor.fetchone()[0]
                 cursor.execute(
@@ -73,11 +76,13 @@ def test_approved_role_permission_defaults():
     admin = ROLE_PERMISSION_DEFAULTS["Admin"]
     assert {"vehicles.read", "history.read", "customers.manage", "suppliers.manage",
             "inventory.manage", "purchases.manage", "sales.manage", "payments.manage"}.issubset(admin)
-    assert not {
-        "users.manage", "audit.read", "vehicles.manage", "vehicles.delete",
-        "owners.manage", "history.manage", "verification.manage",
-    }.intersection(admin)
-    for role_name in ACTIVE_BUSINESS_ROLES - {"Super Admin"}:
+    assert {
+        "users.manage", "audit.read", "vehicles.manage", "owners.manage",
+        "history.manage", "verification.manage",
+    }.issubset(admin)
+    for role_name in ACTIVE_BUSINESS_ROLES - {
+        "Super Admin", "Admin", "Business Owner", "Manager",
+    }:
         assert not {
             "vehicles.manage", "vehicles.delete", "owners.manage",
             "history.manage", "verification.manage",
@@ -87,6 +92,8 @@ def test_approved_role_permission_defaults():
         {"payments.manage", "financial.read", "reports.financial", "invoices.read"}
     )
     assert resolve_permissions("Viewer", {"vehicles.read", "vehicles.manage"}) == {"vehicles.read"}
+    # A present but empty permission grant set intentionally fails closed.
+    assert resolve_permissions("Admin", set()) == frozenset()
     assert resolve_permissions("Dealer", {"vehicles.read", "sales.manage"}) == frozenset()
     assert resolve_permissions("Super Admin", set()) == {"*"}
 
@@ -262,7 +269,10 @@ def test_role_logins_permissions_and_duplicate_vin_response():
     }
     created_owner_ids = []
     created_user_ids = []
+    created_vehicle_ids = []
+    created_business_ids = []
     test_business_id = None
+    other_business_id = None
     connection = get_connection()
     try:
         with connection:
@@ -281,15 +291,39 @@ def test_role_logins_permissions_and_duplicate_vin_response():
                         (role[0], f"Pytest {role_name}", email, hash_password(password)),
                     )
                     accounts[role_name] = {"user_id": cursor.fetchone()[0], "email": email}
-                cursor.execute("SELECT vehicle_id, vin, brand FROM vehicles ORDER BY vehicle_id LIMIT 1")
-                existing_vehicle_id, existing_vin, existing_brand = cursor.fetchone()
+                cursor.execute(
+                    """
+                    SELECT v.vehicle_id, v.vin, v.brand, i.business_id
+                    FROM vehicles v JOIN vehicle_inventory i USING (vehicle_id)
+                    ORDER BY v.vehicle_id LIMIT 1
+                    """
+                )
+                existing_vehicle_id, existing_vin, existing_brand, test_business_id = cursor.fetchone()
+                cursor.execute(
+                    """
+                    SELECT business_id
+                    FROM vehicle_inventory
+                    WHERE business_id <> %s
+                    ORDER BY business_id, vehicle_id
+                    LIMIT 1
+                    """,
+                    (test_business_id,),
+                )
+                other_business_id = cursor.fetchone()[0]
     finally:
         connection.close()
 
+    assert other_business_id is not None
     for role_name in ACTIVE_BUSINESS_ROLES:
         test_business_id = _ensure_test_business_membership(
-            accounts[role_name]["user_id"], role_name
+            accounts[role_name]["user_id"], role_name, test_business_id
         )
+    _ensure_test_business_membership(
+        accounts["Admin"]["user_id"], "Admin", other_business_id
+    )
+    _ensure_test_business_membership(
+        accounts["Viewer"]["user_id"], "Viewer", other_business_id
+    )
 
     try:
         async def exercise_role_permissions():
@@ -333,6 +367,28 @@ def test_role_logins_permissions_and_duplicate_vin_response():
                     role["role_name"] in ACTIVE_BUSINESS_ROLES
                     for role in (await client.get("/api/auth/roles", headers=super_admin_headers)).json()["roles"]
                 )
+                denied_business = await client.post(
+                    "/api/auth/businesses",
+                    headers=admin_headers,
+                    json={"business_name": "Unauthorized workspace"},
+                )
+                assert denied_business.status_code == 403
+                created_business = await client.post(
+                    "/api/auth/businesses",
+                    headers=super_admin_headers,
+                    json={"business_name": "Pytest workspace"},
+                )
+                assert created_business.status_code == 201, created_business.text
+                created_business_data = created_business.json()["business"]
+                created_business_id = created_business_data["business_id"]
+                created_business_ids.append(created_business_id)
+                assert created_business_data["role_name"] == "Business Owner"
+                workspace_headers = {
+                    **super_admin_headers,
+                    "X-Business-ID": str(created_business_id),
+                }
+                assert (await client.get("/api/auth/businesses", headers=super_admin_headers)).status_code == 200
+                assert (await client.get("/api/vehicles", headers=workspace_headers)).json()["count"] == 0
                 legacy_role_assignment = await client.post(
                     "/api/auth/users",
                     headers=super_admin_headers,
@@ -362,7 +418,44 @@ def test_role_logins_permissions_and_duplicate_vin_response():
                     json=proposed_super_admin,
                 )
                 assert created_super_admin.status_code == 201, created_super_admin.text
-                created_user_ids.append(created_super_admin.json()["user"]["user_id"])
+                created_super_admin_id = created_super_admin.json()["user"]["user_id"]
+                created_user_ids.append(created_super_admin_id)
+                other_admin_headers = {
+                    **admin_headers,
+                    "X-Business-ID": str(other_business_id),
+                }
+                other_viewer_headers = {
+                    **viewer_headers,
+                    "X-Business-ID": str(other_business_id),
+                }
+                other_business_users = await client.get(
+                    "/api/auth/users",
+                    headers=other_admin_headers,
+                )
+                assert other_business_users.status_code == 200
+                assert all(
+                    member["user_id"] != created_super_admin_id
+                    for member in other_business_users.json()["users"]
+                )
+                cross_business_vehicle = await client.get(
+                    f"/api/vehicles/{existing_vehicle_id}",
+                    headers=other_viewer_headers,
+                )
+                assert cross_business_vehicle.status_code == 404
+                cross_business_search = await client.get(
+                    "/api/vehicles",
+                    params={"search": existing_vin},
+                    headers=other_viewer_headers,
+                )
+                assert cross_business_search.status_code == 200
+                assert cross_business_search.json()["count"] == 0
+                cross_business_global_search = await client.get(
+                    "/api/search",
+                    params={"q": existing_vin},
+                    headers=other_viewer_headers,
+                )
+                assert cross_business_global_search.status_code == 200
+                assert cross_business_global_search.json()["results"] == []
                 vehicle_search = await client.get(
                     "/api/vehicles",
                     params={"search": existing_vin},
@@ -394,18 +487,31 @@ def test_role_logins_permissions_and_duplicate_vin_response():
                     },
                 )
                 assert denied_vehicle_write.status_code == 403
-                denied_admin_vehicle_write = await client.post(
+                created_admin_vehicle = await client.post(
                     "/api/vehicles",
                     headers=admin_headers,
                     json={
                         "vin": f"ADMIN{uuid.uuid4().hex[:12]}",
                         "registration_no": f"ADMIN-{uuid.uuid4().hex[:8]}",
                         "brand": "Test",
-                        "model": "Shared record denied",
+                        "model": "Business managed",
                         "model_year": 2026,
                     },
                 )
-                assert denied_admin_vehicle_write.status_code == 403
+                assert created_admin_vehicle.status_code == 201, created_admin_vehicle.text
+                admin_vehicle = created_admin_vehicle.json()["vehicle"]
+                created_vehicle_ids.append(admin_vehicle["vehicle_id"])
+                tracked_vehicle = await client.get(
+                    "/api/inventory",
+                    params={"q": admin_vehicle["registration_no"]},
+                    headers=admin_headers,
+                )
+                assert tracked_vehicle.status_code == 200, tracked_vehicle.text
+                assert tracked_vehicle.json()["total"] == 1
+                inventory_row = tracked_vehicle.json()["vehicles"][0]
+                assert inventory_row["stock_status"] == "AVAILABLE"
+                assert inventory_row["acquisition_cost"] is None
+                assert "acquisition cost not recorded" in inventory_row["source_note"]
                 created_shared_vehicle = await client.post(
                     "/api/vehicles",
                     headers=super_admin_headers,
@@ -419,6 +525,7 @@ def test_role_logins_permissions_and_duplicate_vin_response():
                 )
                 assert created_shared_vehicle.status_code == 201, created_shared_vehicle.text
                 created_vehicle_id = created_shared_vehicle.json()["vehicle"]["vehicle_id"]
+                created_vehicle_ids.append(created_vehicle_id)
                 deleted_shared_vehicle = await client.delete(
                     f"/api/vehicles/{created_vehicle_id}",
                     headers=super_admin_headers,
@@ -432,7 +539,7 @@ def test_role_logins_permissions_and_duplicate_vin_response():
                 assert denied_dealer_transfer.status_code == 403
                 denied_admin_transfer = await client.post(
                     f"/api/vehicles/{existing_vehicle_id}/transfer",
-                    headers=admin_headers,
+                    headers=headers_by_role["Accountant"],
                     json={"new_owner_id": 1, "transfer_date": date.today().isoformat()},
                 )
                 assert denied_admin_transfer.status_code == 403
@@ -472,16 +579,16 @@ def test_role_logins_permissions_and_duplicate_vin_response():
                 )
                 assert date_filtered_csv.status_code == 200
                 assert list(csv.DictReader(io.StringIO(date_filtered_csv.text))) == []
-                assert (await client.get("/api/auth/users", headers=admin_headers)).status_code == 403
+                assert (await client.get("/api/auth/users", headers=admin_headers)).status_code == 200
                 assert (await client.get("/api/auth/users", headers=super_admin_headers)).status_code == 200
                 fetched_user = await client.get(
-                    f"/api/auth/users/{accounts['Inspector']['user_id']}",
+                    f"/api/auth/users/{accounts['Viewer']['user_id']}",
                     headers=super_admin_headers,
                 )
                 assert fetched_user.status_code == 200
-                assert fetched_user.json()["user"]["role_name"] == "Inspector"
+                assert fetched_user.json()["user"]["role_name"] == "Viewer"
                 assert (await client.get("/api/auth/users", headers=inspector_headers)).status_code == 403
-                assert (await client.get("/api/records/audit", headers=admin_headers)).status_code == 403
+                assert (await client.get("/api/records/audit", headers=admin_headers)).status_code == 200
                 assert (await client.get("/api/records/audit", headers=super_admin_headers)).status_code == 200
                 assert (await client.get("/api/records/audit", headers=inspector_headers)).status_code == 403
                 assert (await client.get("/api/vehicles", headers=dealer_headers)).status_code == 403
@@ -505,42 +612,84 @@ def test_role_logins_permissions_and_duplicate_vin_response():
                 try:
                     with latest_reading.cursor() as cursor:
                         cursor.execute(
-                            "SELECT mileage FROM mileage_records WHERE vehicle_id=1 ORDER BY recorded_date DESC, mileage_id DESC LIMIT 1"
+                            "SELECT mileage FROM mileage_records WHERE vehicle_id=%s ORDER BY recorded_date DESC, mileage_id DESC LIMIT 1",
+                            (existing_vehicle_id,),
                         )
-                        mileage = cursor.fetchone()[0] + 100
+                        latest_record = cursor.fetchone()
+                        mileage = (latest_record[0] if latest_record else 10000) + 100
                 finally:
                     latest_reading.close()
 
                 record_cases = [
-                    ("services", {"vehicle_id": 1, "service_date": date.today().isoformat(), "service_type": "Pytest service", "cost": 1}, {"notes": "updated"}),
-                    ("repairs", {"vehicle_id": 1, "repair_date": date.today().isoformat(), "repair_type": "Pytest repair", "cost": 1}, {"description": "updated"}),
-                    ("mileage", {"vehicle_id": 1, "recorded_date": date.today().isoformat(), "mileage": mileage, "source": "OTHER"}, {"mileage": mileage + 1}),
-                    ("documents", {"vehicle_id": 1, "document_type": "Pytest document", "issue_date": date.today().isoformat(), "expiry_date": date(date.today().year + 1, date.today().month, date.today().day).isoformat(), "status": "VALID"}, {"document_number": "TEST-UPDATED"}),
-                    ("inspections", {"vehicle_id": 1, "inspection_date": date.today().isoformat(), "result": "PASS"}, {"remarks": "updated"}),
-                    ("verification", {"vehicle_id": 1, "verification_date": date.today().isoformat(), "result": "VERIFIED"}, {"remarks": "updated"}),
+                    ("services", {"vehicle_id": existing_vehicle_id, "service_date": date.today().isoformat(), "service_type": "Pytest service", "cost": 1}, {"notes": "updated"}),
+                    ("repairs", {"vehicle_id": existing_vehicle_id, "repair_date": date.today().isoformat(), "repair_type": "Pytest repair", "cost": 1}, {"description": "updated"}),
+                    ("mileage", {"vehicle_id": existing_vehicle_id, "recorded_date": date.today().isoformat(), "mileage": mileage, "source": "OTHER"}, {"mileage": mileage + 1}),
+                    ("documents", {"vehicle_id": existing_vehicle_id, "document_type": "Pytest document", "issue_date": date.today().isoformat(), "expiry_date": date(date.today().year + 1, date.today().month, date.today().day).isoformat(), "status": "VALID"}, {"document_number": "TEST-UPDATED"}),
+                    ("inspections", {"vehicle_id": existing_vehicle_id, "inspection_date": date.today().isoformat(), "result": "PASS"}, {"remarks": "updated"}),
+                    ("verification", {"vehicle_id": existing_vehicle_id, "verification_date": date.today().isoformat(), "result": "VERIFIED"}, {"remarks": "updated"}),
                 ]
+                service_record_id = None
                 for resource, payload, patch in record_cases:
                     created = await client.post(f"/api/records/{resource}", headers=super_admin_headers, json=payload)
                     assert created.status_code == 201, created.text
                     record_id = created.json()["id"]
                     created_records[resource].append(record_id)
+                    if resource == "services":
+                        service_record_id = record_id
                     fetched = await client.get(f"/api/records/{resource}/{record_id}", headers=inspector_headers)
                     assert fetched.status_code == 200, fetched.text
                     updated = await client.patch(f"/api/records/{resource}/{record_id}", headers=super_admin_headers, json=patch)
                     assert updated.status_code == 200, updated.text
                     deleted = await client.delete(f"/api/records/{resource}/{record_id}", headers=super_admin_headers)
                     assert deleted.status_code == 204, deleted.text
-                    denied_admin_write = await client.post(
+                    admin_write = await client.post(
                         f"/api/records/{resource}",
                         headers=admin_headers,
                         json=payload,
                     )
-                    assert denied_admin_write.status_code == 403, (resource, denied_admin_write.text)
+                    assert admin_write.status_code == 201, (resource, admin_write.text)
+                    admin_record_id = admin_write.json()["id"]
+                    created_records[resource].append(admin_record_id)
+                    removed_admin_record = await client.delete(
+                        f"/api/records/{resource}/{admin_record_id}",
+                        headers=admin_headers,
+                    )
+                    assert removed_admin_record.status_code == 204, (resource, removed_admin_record.text)
+                assert service_record_id is not None
+                assert (
+                    await client.get(
+                        f"/api/records/services/{service_record_id}",
+                        headers=other_viewer_headers,
+                    )
+                ).status_code == 404
+                assert (
+                    await client.patch(
+                        f"/api/records/services/{service_record_id}",
+                        headers=other_admin_headers,
+                        json={"notes": "cross-business update"},
+                    )
+                ).status_code == 404
+                assert (
+                    await client.delete(
+                        f"/api/records/services/{service_record_id}",
+                        headers=other_admin_headers,
+                    )
+                ).status_code == 404
+                cross_business_insert = await client.post(
+                    "/api/records/services",
+                    headers=other_admin_headers,
+                    json={
+                        "vehicle_id": existing_vehicle_id,
+                        "service_date": date.today().isoformat(),
+                        "service_type": "Cross-business attempt",
+                    },
+                )
+                assert cross_business_insert.status_code == 404
 
                 inspection = await client.post(
                     "/api/records/inspections",
                     headers=super_admin_headers,
-                    json={"vehicle_id": 1, "inspection_date": date.today().isoformat(), "result": "PASS"},
+                    json={"vehicle_id": existing_vehicle_id, "inspection_date": date.today().isoformat(), "result": "PASS"},
                 )
                 assert inspection.status_code == 201, inspection.text
                 created_records["inspections"].append(inspection.json()["id"])
@@ -548,7 +697,7 @@ def test_role_logins_permissions_and_duplicate_vin_response():
                 verification = await client.post(
                     "/api/records/verification",
                     headers=super_admin_headers,
-                    json={"vehicle_id": 1, "verification_date": date.today().isoformat(), "result": "VERIFIED"},
+                    json={"vehicle_id": existing_vehicle_id, "verification_date": date.today().isoformat(), "result": "VERIFIED"},
                 )
                 assert verification.status_code == 201, verification.text
                 created_records["verification"].append(verification.json()["id"])
@@ -564,7 +713,7 @@ def test_role_logins_permissions_and_duplicate_vin_response():
                 denied = await client.post(
                     "/api/records/inspections",
                     headers=viewer_headers,
-                    json={"vehicle_id": 1, "inspection_date": date.today().isoformat(), "result": "PASS"},
+                    json={"vehicle_id": existing_vehicle_id, "inspection_date": date.today().isoformat(), "result": "PASS"},
                 )
                 assert denied.status_code == 403
                 for path in (
@@ -614,7 +763,7 @@ def test_role_logins_permissions_and_duplicate_vin_response():
                 assert conflict.status_code == 409
 
                 deactivated = await client.patch(
-                    f"/api/auth/users/{accounts['Inspector']['user_id']}",
+                    f"/api/auth/users/{accounts['Viewer']['user_id']}",
                     headers=super_admin_headers,
                     json={"is_active": False},
                 )
@@ -639,11 +788,25 @@ def test_role_logins_permissions_and_duplicate_vin_response():
                         record_ids = created_records[resource]
                         if record_ids:
                             cursor.execute(f"DELETE FROM {table_name} WHERE {id_column} = ANY(%s)", (record_ids,))
+                    if created_vehicle_ids:
+                        cursor.execute(
+                            "DELETE FROM vehicle_inventory WHERE vehicle_id = ANY(%s)",
+                            (created_vehicle_ids,),
+                        )
+                        cursor.execute(
+                            "DELETE FROM vehicles WHERE vehicle_id = ANY(%s)",
+                            (created_vehicle_ids,),
+                        )
                     user_ids = [account["user_id"] for account in accounts.values()] + created_user_ids
                     if user_ids:
                         cursor.execute(
                             "DELETE FROM business_memberships WHERE user_id = ANY(%s)",
                             (user_ids,),
+                        )
+                    if created_business_ids:
+                        cursor.execute(
+                            "DELETE FROM businesses WHERE business_id = ANY(%s)",
+                            (created_business_ids,),
                         )
                     if created_owner_ids:
                         cursor.execute("DELETE FROM owners WHERE owner_id = ANY(%s)", (created_owner_ids,))
@@ -658,6 +821,8 @@ def test_role_logins_permissions_and_duplicate_vin_response():
                         "inspections": created_records["inspections"],
                         "verification_records": created_records["verification"],
                         "owners": created_owner_ids,
+                        "vehicles": created_vehicle_ids,
+                        "vehicle_inventory": created_vehicle_ids,
                     }
                     for entity_name, entity_ids in audit_entities.items():
                         if entity_ids:
@@ -667,5 +832,14 @@ def test_role_logins_permissions_and_duplicate_vin_response():
                             )
                     if user_ids:
                         cursor.execute("DELETE FROM audit_logs WHERE user_id = ANY(%s)", (user_ids,))
+                    if created_vehicle_ids:
+                        cursor.execute(
+                            """
+                            DELETE FROM audit_logs
+                            WHERE entity_name = 'vehicle_inventory'
+                              AND entity_id = ANY(%s)
+                            """,
+                            (created_vehicle_ids,),
+                        )
         finally:
             cleanup.close()

@@ -20,6 +20,8 @@ const state = {
   commerceSearch: "",
   commerceStatusFilter: { purchases: "", sales: "", payments: "" },
   inventoryStatus: "",
+  financialDateFrom: "",
+  financialDateTo: "",
 };
 
 const pagePermissions = {
@@ -32,6 +34,10 @@ const pagePermissions = {
   sales: "sales.read",
   payments: "payments.read",
   owners: "owners.read",
+  ownership: "owners.read",
+  services: "history.read",
+  repairs: "history.read",
+  mileage: "history.read",
   documents: "history.read",
   inspections: "verification.read",
   verification: "verification.read",
@@ -40,13 +46,30 @@ const pagePermissions = {
   users: "users.manage",
 };
 const hasPermission = permission => state.user?.permissions?.includes("*") || state.user?.permissions?.includes(permission);
-const normalizeUser = user => ({ ...user, role: user.role || user.role_name });
+const normalizeUser = user => ({
+  ...user,
+  role: user.role || user.role_name,
+  account_role_name: user.account_role_name || user.role_name || user.role,
+});
 const hasAnyAccess = () => state.user?.permissions?.includes("*") || Boolean(state.user?.permissions?.length);
+const businessRoleRank = {
+  "Super Admin": 100, Admin: 80, "Business Owner": 70, Manager: 60,
+  Accountant: 40, Staff: 20, Viewer: 10,
+};
+const canManageMember = roleName => state.user?.role_name === "Super Admin"
+  || (businessRoleRank[state.user?.role_name] || 0) > (businessRoleRank[roleName] || 100);
+const canManageVehicles = () => hasPermission("vehicles.manage");
+const refreshButton = () => '<button class="button button-quiet button-small" data-action="refresh-page">Refresh</button>';
+const businessScopedPages = new Set([
+  "dashboard", "vehicles", "inventory", "suppliers", "customers", "purchases",
+  "sales", "payments", "owners", "ownership", "services", "repairs", "mileage", "users",
+  "documents", "inspections", "verification", "reports", "audit",
+]);
 
 function canAccessPage(page) {
   if (page === "profile") return true;
-  if (page === "access") return !hasAnyAccess();
-  if (["inventory", "suppliers", "customers", "purchases", "sales", "payments"].includes(page) && !state.businessId) return false;
+  if (page === "access") return !state.businessId || !hasAnyAccess();
+  if (businessScopedPages.has(page) && !state.businessId) return false;
   if (page === "reports") {
     return hasPermission("vehicles.read") || hasPermission("reports.operational") || hasPermission("reports.financial");
   }
@@ -267,12 +290,20 @@ function showApplication(initialPage = "dashboard") {
   const switcher = $("#business-switcher");
   const selector = $("#business-selector");
   switcher.classList.toggle("hidden", state.businesses.length === 0);
+  $("#new-business-button").classList.toggle("hidden", state.user.account_role_name !== "Super Admin");
   selector.innerHTML = state.businesses.map(business =>
     `<option value="${business.business_id}" ${business.business_id === state.businessId ? "selected" : ""}>${esc(business.business_name)}</option>`
   ).join("");
   document.querySelectorAll(".commerce-nav").forEach(link => {
-    link.classList.toggle("hidden", !state.businessId || !canAccessPage(link.dataset.page));
+    link.classList.toggle("hidden", !canAccessPage(link.dataset.page));
   });
+  const assistantAllowed = Boolean(state.businessId) && (
+    hasPermission("inventory.read") || hasPermission("purchases.read") ||
+    hasPermission("sales.read") || hasPermission("payments.read") ||
+    hasPermission("reports.financial") || hasPermission("vehicles.read")
+  );
+  $("#assistant-launcher")?.classList.toggle("hidden", !assistantAllowed);
+  $("#assistant-panel")?.classList.add("hidden");
   document.querySelectorAll(".nav-link[data-page]").forEach(link => {
     link.classList.toggle("hidden", !canAccessPage(link.dataset.page));
   });
@@ -297,26 +328,67 @@ function changeBusiness(businessId) {
   showApplication(state.page);
 }
 
+function openBusinessForm() {
+  if (state.user?.account_role_name !== "Super Admin") {
+    toast("Only a Super Admin can create a business workspace.", true);
+    return;
+  }
+  const form = $("#business-form");
+  form.reset();
+  $("#business-form-error").classList.add("hidden");
+  $("#business-dialog").showModal();
+  form.elements.business_name.focus();
+}
+
+async function saveBusiness(event) {
+  event.preventDefault();
+  const form = event.target;
+  const submit = $("#business-save");
+  const error = $("#business-form-error");
+  submit.disabled = true;
+  error.classList.add("hidden");
+  try {
+    const result = await api("/api/auth/businesses", {
+      method: "POST",
+      body: JSON.stringify({ business_name: form.elements.business_name.value.trim() }),
+    });
+    const businessId = result.business.business_id;
+    localStorage.setItem(`autoledger-business-${state.user.user_id}`, String(businessId));
+    await loadBusinessMemberships();
+    $("#business-dialog").close();
+    showApplication("dashboard");
+    toast(result.message);
+  } catch (requestError) {
+    error.textContent = requestError.message;
+    error.classList.remove("hidden");
+  } finally {
+    submit.disabled = false;
+  }
+}
+
 function titleFor(page) {
   return ({
     dashboard: "Overview", vehicles: "Vehicles", inventory: "Inventory",
     suppliers: "Suppliers", customers: "Customers", purchases: "Purchases",
     sales: "Sales", payments: "Payments", owners: "Owners",
     documents: "Documents", inspections: "Inspections", verification: "Verification",
+    ownership: "Ownership history", services: "Service records",
+    repairs: "Repair records", mileage: "Mileage records",
     reports: "Reports", audit: "Audit trail", users: "Team access", profile: "Profile & settings",
     access: "Access pending",
   })[page] || "Overview";
 }
 
 function navigate(page) {
-  const allowed = ["dashboard", "vehicles", "inventory", "suppliers", "customers", "purchases", "sales", "payments", "owners", "documents", "inspections", "verification", "reports", "audit", "users", "profile", "access"];
+  const allowed = ["dashboard", "vehicles", "inventory", "suppliers", "customers", "purchases", "sales", "payments", "owners", "ownership", "services", "repairs", "mileage", "documents", "inspections", "verification", "reports", "audit", "users", "profile", "access"];
   if (!allowed.includes(page)) page = "dashboard";
-  if (page === "access" && hasAnyAccess()) {
+  if (page === "access" && state.businessId && hasAnyAccess()) {
     page = hasPermission("vehicles.read") ? "dashboard" : "reports";
   }
   if (!canAccessPage(page)) {
-    page = hasPermission("vehicles.read") ? "dashboard" : hasAnyAccess() ? "reports" : "access";
+    page = !state.businessId ? "access" : hasPermission("vehicles.read") ? "dashboard" : hasAnyAccess() ? "reports" : "access";
   }
+  document.querySelectorAll("dialog[open]").forEach(dialog => dialog.close());
   state.page = page;
   state.pageNumber = 1;
   state.detail = null;
@@ -341,10 +413,13 @@ async function renderPage() {
   page.innerHTML = skeletonPage();
   try {
     if (state.page === "dashboard") await renderDashboard(page);
-    else if (state.page === "access") page.innerHTML = `<section class="module-gate" role="status"><div><h2>Application access is not assigned</h2><p>This verification account cannot access vehicle or business records. Ask an administrator to assign an operational role.</p></div></section>`;
+    else if (state.page === "access") page.innerHTML = `<section class="module-gate" role="status"><div><h2>${state.businessId ? "Application access is not assigned" : "No active business workspace"}</h2><p>${state.businessId ? "This account cannot access vehicle or business records. Ask an administrator to assign an operational role." : "Your account has no active business membership. Ask an administrator to link you to the correct business; existing records will not be changed."}</p></div></section>`;
     else if (state.page === "vehicles") await renderVehicles(page);
     else if (state.page === "reports") renderReports(page);
     else if (state.page === "profile") await renderProfile(page);
+    else if (["inventory", "suppliers", "customers", "purchases", "sales", "payments"].includes(state.page) && !state.businessId) {
+      page.innerHTML = `${pageHeading(titleFor(state.page), "Business workspace required.")}<section class="module-gate" role="status"><div><h2>No active business workspace</h2><p>Your account has no active business membership selected. Ask the Super Admin to link your account to the correct business. Existing records will not be changed.</p></div></section>`;
+    }
     else if (["suppliers", "customers"].includes(state.page)) await renderPartners(page, state.page);
     else if (["inventory", "purchases", "sales", "payments"].includes(state.page)) await renderCommercePage(page, state.page);
     else await renderRecordsPage(page, state.page);
@@ -386,10 +461,19 @@ async function renderDashboard(page) {
   const metrics = data.kpis;
   $("#expiry-nav-count").textContent = metrics.expiring_documents || "";
   $("#expiry-nav-count").classList.toggle("hidden", !metrics.expiring_documents);
-  const addVehicle = hasPermission("vehicles.manage") ? `<button class="button button-primary" data-action="new-vehicle">${icon("plus")}Add vehicle</button>` : "";
-  page.innerHTML = `${pageHeading("Overview", "A live readout of the fleet ledger and its latest signals.", addVehicle)}
+  const addVehicle = canManageVehicles() ? `<button class="button button-primary" data-action="new-vehicle">${icon("plus")}Add vehicle</button>` : "";
+  page.innerHTML = `${pageHeading("Overview", "A live readout of the fleet ledger and its latest signals.", `${addVehicle}${refreshButton()}`)}
     <section class="kpi-grid" aria-label="Fleet key performance indicators">
       ${kpi("Fleet vehicles", metrics.total_vehicles, "registered records", "car")}
+      ${kpi("Available inventory", metrics.available_inventory ?? "—", "ready for sale", "car")}
+      ${kpi("Sold vehicles", metrics.sold_inventory ?? "—", "completed sales", "check")}
+      ${kpi("Under maintenance", metrics.under_maintenance_inventory ?? "—", "maintenance stock", "wrench")}
+      ${kpi("Purchase / Sale / Payment", `${metrics.purchase_count ?? 0} / ${metrics.sale_count ?? 0} / ${metrics.payment_count ?? 0}`, "persisted transaction records", "file")}
+      ${hasPermission("financial.read") ? kpi("Customer collections", moneyValue(metrics.customer_collections), "completed customer payments", "check") : ""}
+      ${hasPermission("financial.read") ? kpi("Customer due", moneyValue(metrics.customer_balance_due), "outstanding customer balances", "users") : ""}
+      ${hasPermission("financial.read") ? kpi("Supplier due", moneyValue(metrics.supplier_balance_due), "outstanding supplier balances", "users") : ""}
+      ${hasPermission("financial.read") ? kpi("Sales revenue", moneyValue(metrics.completed_sales), "completed sales value", "chart") : ""}
+      ${hasPermission("financial.read") ? kpi("Purchase expense", moneyValue(metrics.received_purchases), "received purchase value", "file") : ""}
       ${kpi("Active owners", metrics.active_owners ?? "—", "current ownership links", "users")}
       ${kpi("Expiring documents", metrics.expiring_documents ?? "—", "due in the next 30 days", "file", metrics.expiring_documents ? "warning" : "")}
       ${hasPermission("financial.read") ? kpi("Maintenance this month", moneyValue(metrics.maintenance_cost_month), "service + repair spend", "wrench") : ""}
@@ -445,7 +529,7 @@ async function renderPartners(page, kind) {
       history = `<section class="module-gate" role="status"><div><h2>History unavailable</h2><p>${esc(error.message)}</p></div><button class="button button-quiet button-small" data-action="close-partner-history">Close</button></section>`;
     }
   }
-  page.innerHTML = `${pageHeading(title, `${rows.length} records · search and manage the business directory`, action)}
+  page.innerHTML = `${pageHeading(title, `${rows.length} records · search and manage the business directory`, `${action}${refreshButton()}`)}
     <div class="filter-bar"><label class="filter-search">${icon("search")}<input id="partner-search" data-kind="${kind}" type="search" placeholder="Search ${title.toLowerCase()} by name, email or phone..." value="${esc(state.partnerSearch[kind])}"></label>${canManage ? `<label class="filter-check"><input id="include-inactive-partners" type="checkbox" ${state.includeInactivePartners ? "checked" : ""}>Include inactive</label>` : ""}</div>
     ${body}${pager(rows.length, state.pageNumber, state.pageSize)}${history}`;
 }
@@ -551,6 +635,7 @@ async function renderCommercePage(page, kind) {
   if (canManage && ["purchases", "sales", "payments"].includes(kind)) {
     action = `<button class="button button-primary" data-action="new-commerce" data-kind="${kind}">${icon("plus")}${kind === "purchases" ? "Record purchase" : kind === "sales" ? "Create sale" : "Record payment"}</button>`;
   }
+  action += refreshButton();
   const inventorySummary = kind === "inventory"
     ? `<section class="kpi-grid commerce-kpis">${kpi("Vehicles in view", result.total, "matching registry entries", "car")}${kpi("Acquisition value", moneyValue(result.acquisition_valuation), "recorded purchases only", "file")}${kpi("Asking value", moneyValue(result.asking_valuation), "listed asking prices", "chart")}</section>`
     : "";
@@ -572,9 +657,38 @@ function commerceTable(kind, rows, canManage, canReadFinance) {
   }
   if (kind === "purchases" || kind === "sales") {
     const purchase = kind === "purchases";
-    return `<div class="table-wrap"><table class="data-table"><thead><tr><th>Reference</th><th>${purchase ? "Supplier" : "Customer"}</th><th>Date</th><th>Status</th><th>Total</th><th>Paid</th><th>Due</th>${!purchase && canReadFinance ? "<th>Invoice</th>" : ""}</tr></thead><tbody>${rows.map(row => { const id = purchase ? row.purchase_id : row.sale_id; const completed = row[purchase ? "purchase_status" : "sale_status"] === (purchase ? "RECEIVED" : "COMPLETED"); return `<tr><td><span class="table-primary">${esc(row[purchase ? "purchase_reference" : "sale_reference"] || `#${id}`)}</span></td><td>${esc(purchase ? row.supplier_name || "Supplier not recorded" : row.customer_name || "Customer not recorded")}</td><td>${esc(dateValue(row[purchase ? "purchase_date" : "sale_date"]))}</td><td>${statusBadge(row[purchase ? "purchase_status" : "sale_status"])}</td><td>${esc(moneyValue(row.total_amount))}</td><td>${esc(moneyValue(row.paid_amount))}</td><td><b>${esc(moneyValue(row.balance_due))}</b></td>${!purchase && canReadFinance ? `<td>${completed ? `<button class="button button-quiet button-small" data-action="download-financial-pdf" data-path="/api/sales/${id}/invoice.pdf" data-filename="autoledger-invoice-${id}.pdf">Invoice PDF</button>` : "—"}</td>` : ""}</tr>`; }).join("")}</tbody></table></div>`;
+    return `<div class="table-wrap"><table class="data-table"><thead><tr><th>Reference</th><th>${purchase ? "Supplier" : "Customer"}</th><th>Date</th><th>Status</th><th>Total</th><th>Paid</th><th>Due</th><th>Actions</th></tr></thead><tbody>${rows.map(row => { const id = purchase ? row.purchase_id : row.sale_id; const completed = row[purchase ? "purchase_status" : "sale_status"] === (purchase ? "RECEIVED" : "COMPLETED"); return `<tr><td><span class="table-primary">${esc(row[purchase ? "purchase_reference" : "sale_reference"] || `#${id}`)}</span></td><td>${esc(purchase ? row.supplier_name || "Supplier not recorded" : row.customer_name || "Customer not recorded")}</td><td>${esc(dateValue(row[purchase ? "purchase_date" : "sale_date"]))}</td><td>${statusBadge(row[purchase ? "purchase_status" : "sale_status"])}</td><td>${esc(moneyValue(row.total_amount))}</td><td>${esc(moneyValue(row.paid_amount))}</td><td><b>${esc(moneyValue(row.balance_due))}</b></td><td><div class="table-actions"><button class="button button-quiet button-small" data-action="open-commerce-detail" data-kind="${kind}" data-id="${id}">Details</button>${completed && canReadFinance ? `<button class="button button-quiet button-small" data-action="download-financial-pdf" data-path="/api/${purchase ? "purchases" : "sales"}/${id}/${purchase ? "document" : "invoice"}.pdf" data-filename="autoledger-${purchase ? "purchase" : "invoice"}-${id}.pdf">${purchase ? "Purchase PDF" : "Invoice PDF"}</button>` : ""}</div></td></tr>`; }).join("")}</tbody></table></div>`;
   }
-  return `<div class="table-wrap"><table class="data-table"><thead><tr><th>Payment reference</th><th>Against</th><th>Date</th><th>Method</th><th>Status</th><th>Amount</th>${canReadFinance ? "<th>Receipt</th>" : ""}</tr></thead><tbody>${rows.map(row => `<tr><td><span class="table-primary">${esc(row.payment_reference)}</span><span class="table-secondary">${esc(row.payment_kind)}</span></td><td>${row.sale_id ? `Sale #${esc(row.sale_id)}` : `Purchase #${esc(row.purchase_id)}`}</td><td>${esc(dateFmt.format(new Date(row.payment_date)))}</td><td>${esc(row.payment_method)}</td><td>${statusBadge(row.payment_status)}</td><td>${esc(moneyValue(row.amount))}</td>${canReadFinance ? `<td>${row.payment_status === "COMPLETED" ? `<button class="button button-quiet button-small" data-action="download-financial-pdf" data-path="/api/payments/${row.payment_id}/receipt.pdf" data-filename="autoledger-receipt-${row.payment_id}.pdf">Receipt PDF</button>` : "—"}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
+  return `<div class="table-wrap"><table class="data-table"><thead><tr><th>Payment reference</th><th>Against</th><th>Date</th><th>Method</th><th>Status</th><th>Amount</th><th>Actions</th></tr></thead><tbody>${rows.map(row => `<tr><td><span class="table-primary">${esc(row.payment_reference)}</span><span class="table-secondary">${esc(row.payment_kind)}</span></td><td>${row.sale_id ? `Sale #${esc(row.sale_id)}` : `Purchase #${esc(row.purchase_id)}`}</td><td>${esc(dateFmt.format(new Date(row.payment_date)))}</td><td>${esc(row.payment_method)}</td><td>${statusBadge(row.payment_status)}</td><td>${esc(moneyValue(row.amount))}</td><td><div class="table-actions"><button class="button button-quiet button-small" data-action="open-commerce-detail" data-kind="payments" data-id="${row.payment_id}">Details</button>${canManage && row.payment_status === "PENDING" ? `<button class="button button-quiet button-small" data-action="set-payment-status" data-id="${row.payment_id}" data-status="COMPLETED">Mark completed</button><button class="button button-quiet button-small" data-action="set-payment-status" data-id="${row.payment_id}" data-status="FAILED">Mark failed</button>` : ""}${canReadFinance && row.payment_status === "COMPLETED" ? `<button class="button button-quiet button-small" data-action="download-financial-pdf" data-path="/api/payments/${row.payment_id}/receipt.pdf" data-filename="autoledger-receipt-${row.payment_id}.pdf">Receipt PDF</button>` : ""}</div></td></tr>`).join("")}</tbody></table></div>`;
+}
+
+async function setPaymentStatus(paymentId, status) {
+  if (status === "COMPLETED" && !window.confirm("Mark this payment as completed? The API will validate the transaction balance.")) return;
+  await api(`/api/payments/${paymentId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ payment_status: status }),
+  });
+  toast(`Payment marked ${status.toLowerCase()}.`);
+  await renderPage();
+}
+
+async function openCommerceDetail(kind, id) {
+  const form = $("#commerce-form");
+  form.dataset.kind = kind;
+  $("#commerce-form-error").classList.add("hidden");
+  $("#commerce-save").classList.add("hidden");
+  $("#commerce-form-title").textContent =
+    kind === "purchases" ? "Purchase details" :
+    kind === "sales" ? "Sale details" : "Payment details";
+  const data = await api(`/api/${kind}/${id}`);
+  if (kind === "purchases") {
+    $("#commerce-fields").innerHTML = `<div class="span-two"><b>${esc(data.purchase_reference || `Purchase #${id}`)}</b></div><label>Supplier<input value="${esc(data.supplier_name || "Not recorded")}" readonly></label><label>Status<input value="${esc(data.purchase_status || "—")}" readonly></label><label>Date<input value="${esc(dateValue(data.purchase_date))}" readonly></label><label>Total<input value="${esc(moneyValue(data.total_amount))}" readonly></label><label>Paid<input value="${esc(moneyValue(data.paid_amount))}" readonly></label><label>Due<input value="${esc(moneyValue(data.balance_due))}" readonly></label><div class="table-wrap span-two"><table class="data-table"><thead><tr><th>Vehicle</th><th>VIN</th><th>Condition</th><th>Purchase price</th></tr></thead><tbody>${data.items.map(item => `<tr><td>${esc(item.registration_no)}</td><td>${esc(item.vin)}</td><td>${esc(item.condition_at_purchase)}</td><td>${esc(moneyValue(item.purchase_price))}</td></tr>`).join("")}</tbody></table></div>`;
+  } else if (kind === "sales") {
+    $("#commerce-fields").innerHTML = `<div class="span-two"><b>${esc(data.sale_reference || `Sale #${id}`)}</b></div><label>Customer<input value="${esc(data.customer_name || "Not recorded")}" readonly></label><label>Status<input value="${esc(data.sale_status || "—")}" readonly></label><label>Date<input value="${esc(dateValue(data.sale_date))}" readonly></label><label>Total<input value="${esc(moneyValue(data.total_amount))}" readonly></label><label>Paid<input value="${esc(moneyValue(data.paid_amount))}" readonly></label><label>Due<input value="${esc(moneyValue(data.balance_due))}" readonly></label><div class="table-wrap span-two"><table class="data-table"><thead><tr><th>Vehicle</th><th>VIN</th><th>Selling price</th><th>Discount</th><th>Line total</th></tr></thead><tbody>${data.items.map(item => `<tr><td>${esc(item.registration_no)}</td><td>${esc(item.vin)}</td><td>${esc(moneyValue(item.selling_price))}</td><td>${esc(moneyValue(item.discount_amount))}</td><td>${esc(moneyValue(item.line_total))}</td></tr>`).join("")}</tbody></table></div>`;
+  } else {
+    $("#commerce-fields").innerHTML = `<div class="span-two"><b>${esc(data.payment_reference)}</b></div><label>Against<input value="${esc(data.sale_id ? `Sale #${data.sale_id}` : `Purchase #${data.purchase_id}`)}" readonly></label><label>Date<input value="${esc(dateFmt.format(new Date(data.payment_date)))}" readonly></label><label>Method<input value="${esc(data.payment_method)}" readonly></label><label>Status<input value="${esc(data.payment_status)}" readonly></label><label>Amount<input value="${esc(moneyValue(data.amount))}" readonly></label><label>External reference<input value="${esc(data.external_reference || "—")}" readonly></label>`;
+  }
+  $("#commerce-dialog").showModal();
 }
 
 function vehicleSelectOptions(vehicles, selectedId = "") {
@@ -584,7 +698,7 @@ function vehicleSelectOptions(vehicles, selectedId = "") {
 function transactionItemField(kind, vehicles, allowRemove = true) {
   const purchase = kind === "purchases";
   return `<div class="transaction-line">
-    <label>Vehicle <span>*</span><select name="vehicle_id" required><option value="">Select a vehicle</option>${vehicleSelectOptions(vehicles)}</select></label>
+    ${    purchase ? `<label>Vehicle source<select name="vehicle_source"><option value="existing">Reacquire a sold registry vehicle</option><option value="new">Register and purchase a new vehicle</option></select></label><div class="purchase-existing-line"><label>Vehicle <span>*</span><select name="vehicle_id" required><option value="">Select a vehicle</option>${vehicleSelectOptions(vehicles)}</select></label></div><div class="purchase-new-vehicle span-two hidden"><label>VIN <span>*</span><input name="vin" maxlength="17" required></label><label>Registration <span>*</span><input name="registration_no" maxlength="30" required></label><label>Make <span>*</span><input name="brand" maxlength="50" required></label><label>Model <span>*</span><input name="model" maxlength="50" required></label><label>Model year <span>*</span><input name="model_year" type="number" min="1980" max="2035" required></label><label>Color<input name="color" maxlength="30"></label><label>Fuel<select name="fuel_type"><option value="">Not recorded</option><option>Petrol</option><option>Diesel</option><option>Hybrid</option><option>Electric</option><option>CNG</option><option>LPG</option></select></label><label>Transmission<select name="transmission"><option value="">Not recorded</option><option>Automatic</option><option>Manual</option><option>CVT</option></select></label></div>` : `<label>Vehicle <span>*</span><select name="vehicle_id" required><option value="">Select a vehicle</option>${vehicleSelectOptions(vehicles)}</select></label>`}
     <label>${purchase ? "Purchase price" : "Selling price"} · PKR <span>*</span><input name="unit_price" type="number" min="0" step="0.01" required></label>
     ${purchase ? "" : '<label>Discount · PKR<input name="discount_amount" type="number" min="0" step="0.01" value="0"></label>'}
     ${allowRemove ? '<button type="button" class="icon-action remove-line" data-action="remove-transaction-line" aria-label="Remove item" title="Remove item">' + icon("close") + "</button>" : ""}
@@ -594,6 +708,7 @@ function transactionItemField(kind, vehicles, allowRemove = true) {
 async function openCommerceForm(kind, vehicleId = "") {
   const form = $("#commerce-form");
   form.reset();
+  $("#commerce-save").classList.remove("hidden");
   form.dataset.kind = kind;
   form.dataset.paymentIdempotencyKey = kind === "payments" ? crypto.randomUUID() : "";
   $("#commerce-form-error").classList.add("hidden");
@@ -607,17 +722,20 @@ async function openCommerceForm(kind, vehicleId = "") {
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   let html = "";
   if (kind === "purchases") {
-    const [supplierData, vehicleData] = await Promise.all([
+    const [supplierData, inventoryData] = await Promise.all([
       api("/api/suppliers"),
-      api("/api/vehicles?page_size=100"),
+      api("/api/inventory?page_size=100"),
     ]);
+    const reacquirableVehicles = inventoryData.vehicles.filter(row =>
+      row.stock_status === "SOLD"
+    );
     html = `<label>Supplier <span>*</span><select name="supplier_id" required><option value="">Select supplier</option>${supplierData.suppliers.map(row => `<option value="${row.supplier_id}">${esc(row.supplier_name)}</option>`).join("")}</select></label>
       <label>Purchase date <span>*</span><input name="purchase_date" type="date" value="${today}" required></label>
       <label>Reference<input name="purchase_reference" maxlength="50"></label>
-      <div class="transaction-lines" id="transaction-lines">${transactionItemField(kind, vehicleData.vehicles, false)}</div>
+      <div class="transaction-lines" id="transaction-lines">${transactionItemField(kind, reacquirableVehicles, false)}</div>
       <button type="button" class="button button-quiet button-small item-add" data-action="add-transaction-item">Add another vehicle</button>
       ${initialPaymentFields()}`;
-    form.dataset.vehicleOptions = JSON.stringify(vehicleData.vehicles);
+    form.dataset.vehicleOptions = JSON.stringify(reacquirableVehicles);
   } else if (kind === "sales") {
     const [customerData, inventoryData] = await Promise.all([
       api("/api/customers"),
@@ -643,12 +761,19 @@ async function openCommerceForm(kind, vehicleId = "") {
       <p class="form-hint span-two">Onboarding does not create historical purchases or alter ownership history.</p>`;
   } else if (kind === "payments") {
     const [purchaseData, saleData] = await Promise.all([api("/api/purchases"), api("/api/sales")]);
-    const purchaseOptions = purchaseData.purchases.map(row => `<option value="purchase:${row.purchase_id}">Purchase ${esc(row.purchase_reference || `#${row.purchase_id}`)} · due ${esc(moneyValue(row.balance_due))}</option>`);
-    const saleOptions = saleData.sales.map(row => `<option value="sale:${row.sale_id}">Sale ${esc(row.sale_reference || `#${row.sale_id}`)} · due ${esc(moneyValue(row.balance_due))}</option>`);
+    const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    const outstandingPurchases = purchaseData.purchases.filter(row => row.purchase_status === "RECEIVED" && Number(row.balance_due) > 0);
+    const outstandingSales = saleData.sales.filter(row => row.sale_status === "COMPLETED" && Number(row.balance_due) > 0);
+    if (!outstandingPurchases.length && !outstandingSales.length) {
+      throw new Error("There are no received purchases or completed sales with an outstanding balance.");
+    }
+    const purchaseOptions = outstandingPurchases.map(row => `<option value="purchase:${row.purchase_id}" data-balance="${esc(row.balance_due)}">Purchase ${esc(row.purchase_reference || `#${row.purchase_id}`)} · due ${esc(moneyValue(row.balance_due))}</option>`);
+    const saleOptions = outstandingSales.map(row => `<option value="sale:${row.sale_id}" data-balance="${esc(row.balance_due)}">Sale ${esc(row.sale_reference || `#${row.sale_id}`)} · due ${esc(moneyValue(row.balance_due))}</option>`);
     html = `<label>Transaction <span>*</span><select name="parent" required><option value="">Select transaction</option><optgroup label="Purchases">${purchaseOptions.join("")}</optgroup><optgroup label="Sales">${saleOptions.join("")}</optgroup></select></label>
-      <label>Amount · PKR <span>*</span><input name="amount" type="number" min="0.01" step="0.01" required></label>
+      <label>Amount · PKR <span>*</span><input name="amount" type="number" min="0.01" step="0.01" required><small class="form-hint" id="payment-balance-hint">Choose a transaction to see the remaining balance.</small></label>
       <label>Payment method <span>*</span><select name="payment_method" required>${paymentMethods()}</select></label>
       <label>Status<select name="payment_status"><option>COMPLETED</option><option>PENDING</option><option>FAILED</option></select></label>
+      <label>Payment date<input name="payment_date" type="date" value="${today}" required></label>
       <label class="span-two">External reference<input name="external_reference" maxlength="120"></label>`;
   }
   $("#commerce-fields").innerHTML = html;
@@ -656,11 +781,13 @@ async function openCommerceForm(kind, vehicleId = "") {
 }
 
 function initialPaymentFields() {
+  const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   return `<div class="transaction-payment">
     <h3>Initial payment <span>Optional</span></h3>
     <label>Amount · PKR<input name="initial_payment_amount" type="number" min="0" step="0.01" placeholder="Leave blank if unpaid"></label>
     <label>Method<select name="initial_payment_method"><option value="">Choose if entering payment</option>${paymentMethods()}</select></label>
     <label>Status<select name="initial_payment_status"><option>COMPLETED</option><option>PENDING</option></select></label>
+    <label>Payment date<input name="initial_payment_date" type="date" value="${today}"></label>
   </div>`;
 }
 
@@ -704,14 +831,36 @@ async function saveCommerce(event) {
         amount: fields.amount,
         payment_method: fields.payment_method,
         payment_status: fields.payment_status,
+        payment_date: fields.payment_date || null,
         external_reference: fields.external_reference || null,
         idempotency_key: form.dataset.paymentIdempotencyKey,
       };
     } else {
       const purchase = kind === "purchases";
       const items = [...form.querySelectorAll(".transaction-line")].map(line => {
-        const vehicleId = line.querySelector('[name="vehicle_id"]').value;
+        const vehicleSource = line.querySelector('[name="vehicle_source"]')?.value || "existing";
         const price = line.querySelector('[name="unit_price"]').value;
+        if (purchase && vehicleSource === "new") {
+          const vehicle = Object.fromEntries(
+            [...line.querySelectorAll(".purchase-new-vehicle [name]")]
+              .map(input => [input.name, input.value])
+          );
+          return {
+            new_vehicle: {
+              vin: vehicle.vin,
+              registration_no: vehicle.registration_no,
+              brand: vehicle.brand,
+              model: vehicle.model,
+              model_year: Number(vehicle.model_year),
+              color: vehicle.color || null,
+              fuel_type: vehicle.fuel_type || null,
+              transmission: vehicle.transmission || null,
+            },
+            purchase_price: price,
+          };
+        }
+        const vehicleId = line.querySelector('[name="vehicle_id"]')?.value;
+        if (!vehicleId) throw new Error("Select a vehicle for every transaction line.");
         return purchase
           ? { vehicle_id: Number(vehicleId), purchase_price: price }
           : {
@@ -721,7 +870,8 @@ async function saveCommerce(event) {
             tax_amount: "0",
           };
       });
-      if (new Set(items.map(item => item.vehicle_id)).size !== items.length) {
+      const itemKeys = items.map(item => item.vehicle_id ? `id:${item.vehicle_id}` : `vin:${item.new_vehicle.vin.trim().toUpperCase()}`);
+      if (new Set(itemKeys).size !== items.length) {
         throw new Error("Select each vehicle only once in a transaction.");
       }
       payload = purchase
@@ -733,6 +883,7 @@ async function saveCommerce(event) {
           amount: fields.initial_payment_amount,
           payment_method: fields.initial_payment_method,
           payment_status: fields.initial_payment_status,
+          payment_date: fields.initial_payment_date || null,
         };
       }
     }
@@ -764,7 +915,7 @@ async function toggleInventoryStatus(vehicleId, currentStatus) {
 }
 
 function vehicleActionButtons(vehicle) {
-  const edit = hasPermission("vehicles.manage") ? `<button class="icon-action" title="Edit vehicle" aria-label="Edit vehicle" data-action="edit-vehicle" data-id="${vehicle.vehicle_id}">${icon("file")}</button>` : "";
+  const edit = canManageVehicles() ? `<button class="icon-action" title="Edit vehicle" aria-label="Edit vehicle" data-action="edit-vehicle" data-id="${vehicle.vehicle_id}">${icon("file")}</button>` : "";
   const remove = hasPermission("vehicles.delete") ? `<button class="icon-action" title="Delete vehicle" aria-label="Delete vehicle" data-action="delete-vehicle" data-id="${vehicle.vehicle_id}">${icon("close")}</button>` : "";
   return `<span class="table-actions"><button class="button button-quiet button-small" data-action="vehicle-detail" data-id="${vehicle.vehicle_id}">Open ${icon("arrow")}</button>${edit}${remove}</span>`;
 }
@@ -793,7 +944,7 @@ async function renderVehicles(page) {
     api(`/api/vehicles?${params}`),
     api("/api/vehicles?page_size=100"),
   ]);
-  const rolesCanEdit = hasPermission("vehicles.manage");
+  const rolesCanEdit = canManageVehicles();
   const action = rolesCanEdit ? `<button class="button button-primary" data-action="new-vehicle">${icon("plus")}Add vehicle</button>` : "";
   const brands = [...new Set(allVehicles.vehicles.map(vehicle => vehicle.brand))].sort();
   const fuels = [...new Set(allVehicles.vehicles.map(vehicle => vehicle.fuel_type).filter(Boolean))].sort();
@@ -810,6 +961,10 @@ async function renderVehicles(page) {
 
 const columns = {
   owners: [["owner_id", "ID"], ["full_name", "Owner"], ["email", "Email"], ["phone", "Phone"], ["active_vehicles", "Active vehicles"], ["created_at", "Added"]],
+  ownership: [["registration_no", "Vehicle"], ["owner_name", "Owner"], ["ownership_status", "Status"], ["start_date", "Start date"], ["end_date", "End date"]],
+  services: [["registration_no", "Vehicle"], ["event_date", "Date"], ["category", "Service"], ["mileage", "Odometer"], ["workshop_name", "Workshop"], ["cost", "Cost"]],
+  repairs: [["registration_no", "Vehicle"], ["event_date", "Date"], ["category", "Repair"], ["workshop_name", "Workshop"], ["cost", "Cost"], ["description", "Details"]],
+  mileage: [["registration_no", "Vehicle"], ["event_date", "Date"], ["mileage", "Odometer"], ["source", "Source"]],
   documents: [["registration_no", "Vehicle"], ["document_type", "Document"], ["document_number", "Reference"], ["issue_date", "Issued"], ["expiry_date", "Expiry"], ["status", "Status"]],
   inspections: [["registration_no", "Vehicle"], ["event_date", "Date"], ["inspector", "Inspector"], ["result", "Result"], ["remarks", "Notes"]],
   verification: [["registration_no", "Vehicle"], ["event_date", "Date"], ["verified_by", "Verified by"], ["result", "Result"], ["remarks", "Remarks"]],
@@ -818,6 +973,10 @@ const columns = {
 const recordPage = {
   users: ["Team access", "Manage sign-in accounts and their ledger permissions.", "users"],
   owners: ["Owners", "People and organizations linked to the fleet.", "owners"],
+  ownership: ["Ownership history", "Review ownership changes recorded across the fleet.", "ownership"],
+  services: ["Service records", "Search and review scheduled and completed maintenance.", "services"],
+  repairs: ["Repair records", "Search and review vehicle repair history.", "repairs"],
+  mileage: ["Mileage records", "Review odometer readings and their recorded sources.", "mileage"],
   documents: ["Documents", "Track document status and upcoming expiry dates.", "documents"],
   inspections: ["Inspections", "Inspection outcomes recorded against vehicles.", "inspections"],
   verification: ["Verification", "Vehicle identity and record verification events.", "verification"],
@@ -849,9 +1008,12 @@ function recordActionFor(key) {
     : "";
 }
 
-function openRecordForm(resource, vehicleId = "", record = null) {
+async function openRecordForm(resource, vehicleId = "", record = null) {
   const config = recordForms[resource];
   if (!config) return;
+  const vehicles = config.fields.some(([name]) => name === "vehicle_id")
+    ? (await api("/api/vehicles?page_size=100")).vehicles
+    : [];
   const form = $("#record-form");
   form.dataset.recordId = record ? String(record.owner_id ?? record.document_id ?? record.inspection_id ?? record.verification_id ?? record.service_id ?? record.repair_id ?? record.mileage_id) : "";
   $("#record-form-title").textContent = record ? config.title.replace(/^Add |^Record /, "Edit ") : config.title;
@@ -860,9 +1022,11 @@ function openRecordForm(resource, vehicleId = "", record = null) {
   $("#record-form-error").classList.add("hidden");
   $("#record-fields").innerHTML = config.fields.map(([name, label, type, required]) => {
     const isSelect = type.startsWith("select:");
-    const control = isSelect
+    const control = name === "vehicle_id"
+      ? `<select name="${name}" required ${vehicleId ? "disabled" : ""}><option value="">Select a vehicle</option>${vehicleSelectOptions(vehicles, vehicleId)}</select>${vehicleId ? `<input type="hidden" name="vehicle_id" value="${esc(vehicleId)}">` : ""}`
+      : isSelect
       ? `<select name="${name}" ${required ? "required" : ""}>${type.slice(7).split(",").map(value => `<option>${value}</option>`).join("")}</select>`
-      : `<input name="${name}" type="${type}" ${required ? "required" : ""} ${type === "number" ? 'min="0" step="1"' : ""} ${name === "vehicle_id" && vehicleId ? `value="${esc(vehicleId)}" readonly` : ""}>`;
+      : `<input name="${name}" type="${type}" ${required ? "required" : ""} ${type === "number" ? `min="0" step="${name === "cost" ? "0.01" : "1"}"` : ""}>`;
     return `<label>${esc(label)}${required ? " <span>*</span>" : ""}${control}</label>`;
   }).join("");
   for (const [name, value] of Object.entries(record || {})) {
@@ -874,13 +1038,15 @@ function openRecordForm(resource, vehicleId = "", record = null) {
 
 async function openEditRecord(resource, recordId) {
   const result = await api(`/api/records/${resource}/${recordId}`);
-  openRecordForm(resource, result.record.vehicle_id || "", result.record);
+  await openRecordForm(resource, result.record.vehicle_id || "", result.record);
 }
 
 function recordButtons(resource, record) {
   const recordId = record.owner_id ?? record.record_id ?? record.id;
   if (resource === "users") {
-    return `<button class="button button-quiet button-small" data-action="edit-user" data-id="${esc(record.user_id)}" data-role="${esc(record.role_name)}" data-active="${record.is_active ? "true" : "false"}">Manage access</button>`;
+    return canManageMember(record.role_name) && Number(record.user_id) !== Number(state.user?.user_id)
+      ? `<button class="button button-quiet button-small" data-action="edit-user" data-id="${esc(record.user_id)}" data-role="${esc(record.role_name)}" data-active="${record.is_active ? "true" : "false"}">Manage access</button>`
+      : "";
   }
   const editPermission = {
     owners: "owners.manage",
@@ -894,14 +1060,14 @@ function recordButtons(resource, record) {
   const edit = editPermission && hasPermission(editPermission)
     ? `<button class="icon-action" title="Edit record" aria-label="Edit record" data-action="edit-record" data-resource="${resource}" data-id="${esc(recordId)}">${icon("file")}</button>`
     : "";
-  const remove = hasPermission("users.manage")
+  const remove = editPermission && hasPermission(editPermission)
     ? `<button class="icon-action" title="Delete record" aria-label="Delete record" data-action="delete-record" data-resource="${resource}" data-id="${esc(recordId)}">${icon("close")}</button>`
     : "";
   return `${edit}${remove}`;
 }
 
 function cellValue(key, value) {
-  if (["event_date", "issue_date", "expiry_date", "created_at", "action_timestamp"].includes(key)) return esc(dateValue(value));
+  if (["event_date", "issue_date", "expiry_date", "start_date", "end_date", "created_at", "action_timestamp"].includes(key)) return esc(dateValue(value));
   if (key === "status" || key === "result" || key === "action") return `<span class="badge badge-${esc(String(value || "").toLowerCase())}">${esc(value || "—")}</span>`;
   if (key === "details") return `<span class="table-secondary">${esc(String(value || "").slice(0, 95))}</span>`;
   return esc(value ?? "—");
@@ -932,11 +1098,18 @@ async function renderRecordsPage(page, key) {
     ? filteredItems.slice((state.pageNumber - 1) * state.pageSize, state.pageNumber * state.pageSize)
     : result.items;
   const total = key === "users" ? filteredItems.length : result.total;
+  const managePermission = {
+    owners: "owners.manage",
+    services: "history.manage",
+    repairs: "history.manage",
+    mileage: "history.manage",
+    documents: "history.manage",
+    inspections: "verification.manage",
+    verification: "verification.manage",
+  }[key];
   const canManageRows = key === "users"
     ? hasPermission("users.manage")
-    : ["owners", "documents", "inspections", "verification"].some(resource =>
-      hasPermission(resource === "owners" ? "owners.manage" : ["inspections", "verification"].includes(resource) ? "verification.manage" : "history.manage")
-    );
+    : Boolean(managePermission && hasPermission(managePermission));
   const displayColumns = canManageRows ? [...selectedColumns, ["__actions", "Actions"]] : selectedColumns;
   const usersAction = key === "users" ? `<button class="button button-primary" data-action="new-user">${icon("plus")}Add user</button>` : recordActionFor(key);
   const hasSearch = true;
@@ -946,17 +1119,17 @@ async function renderRecordsPage(page, key) {
   const searchTools = `<div class="filter-bar"><label class="filter-search">${icon("search")}<input id="${searchId}" type="search" placeholder="Search ${esc(title.toLowerCase())}..." value="${esc(searchValue)}"></label>${key === "documents" ? `<span class="badge badge-pending">${expiring} due soon</span>` : ""}${key === "users" ? `<select id="user-role-filter" aria-label="Filter users by role"><option value="">All roles</option>${[...new Set(result.items.map(item => item.role_name))].sort().map(role => `<option value="${esc(role)}" ${state.userRoleFilter === role ? "selected" : ""}>${esc(role)}</option>`).join("")}</select><select id="user-status-filter" aria-label="Filter users by status"><option value="">All access states</option><option value="true" ${state.userStatusFilter === "true" ? "selected" : ""}>Active</option><option value="false" ${state.userStatusFilter === "false" ? "selected" : ""}>Inactive</option></select>` : ""}</div>`;
   const rows = total ? `<div class="table-wrap"><table class="data-table"><thead><tr>${displayColumns.map(([, label]) => `<th>${esc(label)}</th>`).join("")}</tr></thead><tbody>${visibleItems.map(record => `<tr>${displayColumns.map(([field]) => `<td>${field === "__actions" ? `<span class="table-actions">${recordButtons(key, record)}</span>` : field === "is_active" ? `<span class="badge ${record[field] ? "badge-active" : "badge-expired"}">${record[field] ? "Active" : "Inactive"}</span>` : cellValue(field, record[field])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><div>${icon(key === "documents" ? "file" : "activity")}<b>No ${esc(title.toLowerCase())} found</b><p>There are no matching records in this part of the ledger.</p></div></div>`;
   if (key === "documents") $("#expiry-nav-count").classList.toggle("hidden", !expiring);
-  page.innerHTML = `${pageHeading(title, subtitle, usersAction)}${hasSearch ? searchTools : ""}${rows}${pager(total, key === "users" ? state.pageNumber : result.page, key === "users" ? state.pageSize : result.page_size)}`;
+  page.innerHTML = `${pageHeading(title, subtitle, `${usersAction}${refreshButton()}`)}${hasSearch ? searchTools : ""}${rows}${pager(total, key === "users" ? state.pageNumber : result.page, key === "users" ? state.pageSize : result.page_size)}`;
 }
 
 function renderReports(page) {
   const canReadVehicles = hasPermission("vehicles.read");
   const canReadFinancial = Boolean(state.businessId) && hasPermission("reports.financial");
   const action = canReadVehicles ? `<button class="button button-primary" data-action="export-csv">${icon("download")}Export fleet CSV</button>` : "";
-  page.innerHTML = `${pageHeading("Reports", "Export fleet records or open a printer-ready vehicle history.", action)}
+  page.innerHTML = `${pageHeading("Reports", "Export fleet records or open a printer-ready vehicle history.", `${action}${refreshButton()}`)}
     ${canReadVehicles ? `<section class="panel"><header class="panel-heading"><div><h2>Vehicle ledger export</h2><p>Current owner, vehicle identifiers, mileage and last service.</p></div></header><div class="panel-content report-controls"><label>Make filter<select id="report-brand"><option value="">All makes</option></select></label><label>Created from<input id="report-from" type="date"></label><label>Created to<input id="report-to" type="date"></label><button class="button button-quiet" data-action="export-csv">${icon("download")}Download CSV</button><p class="report-note">For a printable vehicle history, open a vehicle from the registry and choose “Print report”. In the print dialog, select “Save as PDF”.</p></div></section>` : ""}
     ${hasPermission("financial.read") ? `<section class="panel report-help"><header class="panel-heading"><div><h2>Maintenance spend</h2><p>Service and repair costs grouped by month in PKR.</p></div></header><div class="panel-content" id="report-cost-chart"><div class="skeleton skeleton-block"></div></div></section>` : ""}
-    ${canReadFinancial ? `<section class="panel report-help"><header class="panel-heading"><div><h2>Business financials</h2><p>Purchase, sales, settlement, and recorded-cost margin · PKR · tax disabled.</p></div></header><div class="panel-content" id="financial-report-content"><div class="skeleton skeleton-block"></div></div></section>` : ""}`;
+    ${canReadFinancial ? `<section class="panel report-help"><header class="panel-heading"><div><h2>Business financials</h2><p>Purchase, sales, settlement, and recorded-cost margin · PKR · tax disabled.</p></div></header><div class="panel-content report-controls"><label>Transaction date from<input id="financial-date-from" type="date" value="${esc(state.financialDateFrom)}"></label><label>Transaction date to<input id="financial-date-to" type="date" value="${esc(state.financialDateTo)}"></label><button class="button button-quiet" data-action="financial-report-filter">Apply dates</button><p class="report-note">Transaction totals and gross profit use the selected dates. Outstanding balances remain current as of today.</p></div><div class="panel-content" id="financial-report-content"><div class="skeleton skeleton-block"></div></div></section>` : ""}`;
   if (canReadVehicles) {
     api("/api/vehicles?page_size=100").then(vehicles => {
       const select = $("#report-brand");
@@ -969,22 +1142,37 @@ function renderReports(page) {
       if (chart) chart.innerHTML = chartBars(data.charts.monthly_costs);
     }).catch(error => toast(error.message, true));
   }
-  if (canReadFinancial) api("/api/reports/financial").then(report => {
-    const target = $("#financial-report-content");
-    if (!target) return;
+  if (canReadFinancial) loadFinancialReport();
+}
+
+async function loadFinancialReport() {
+  const target = $("#financial-report-content");
+  if (!target) return;
+  const dateFrom = $("#financial-date-from")?.value || "";
+  const dateTo = $("#financial-date-to")?.value || "";
+  if (dateFrom && dateTo && dateFrom > dateTo) {
+    target.innerHTML = '<div class="form-error" role="alert">The start date must be on or before the end date.</div>';
+    return;
+  }
+  state.financialDateFrom = dateFrom;
+  state.financialDateTo = dateTo;
+  const params = new URLSearchParams();
+  if (dateFrom) params.set("date_from", dateFrom);
+  if (dateTo) params.set("date_to", dateTo);
+  target.innerHTML = '<div class="skeleton skeleton-block"></div>';
+  try {
+    const report = await api(`/api/reports/financial${params.size ? `?${params}` : ""}`);
     const totals = report.totals;
     target.innerHTML = `<section class="kpi-grid commerce-kpis">
-      ${kpi("Purchases", moneyValue(totals.total_purchases), "received purchases", "file")}
-      ${kpi("Sales", moneyValue(totals.total_sales), "completed sales", "chart")}
-      ${kpi("Customer balances", moneyValue(totals.customer_balance_due), "outstanding", "users")}
-      ${kpi("Supplier balances", moneyValue(totals.supplier_balance_due), "outstanding", "users")}
+      ${kpi("Purchases", moneyValue(totals.total_purchases), "received purchases in range", "file")}
+      ${kpi("Sales", moneyValue(totals.total_sales), "completed sales in range", "chart")}
+      ${kpi("Customer balances", moneyValue(totals.customer_balance_due), "current outstanding", "users")}
+      ${kpi("Supplier balances", moneyValue(totals.supplier_balance_due), "current outstanding", "users")}
       ${kpi("Recorded gross profit", moneyValue(totals.realized_gross_profit), "known acquisition costs only", "chart")}
-    </section><div class="table-wrap"><table class="data-table"><thead><tr><th>Month</th><th>Purchases</th><th>Sales</th></tr></thead><tbody>${report.monthly.map(row => `<tr><td>${esc(dateFmt.format(new Date(`${String(row.month).slice(0, 10)}T12:00:00+05:00`)))}</td><td>${esc(moneyValue(row.purchases))}</td><td>${esc(moneyValue(row.sales))}</td></tr>`).join("") || '<tr><td colspan="3">No business transactions in the reporting period.</td></tr>'}</tbody></table></div><p class="report-note">${esc(report.gross_profit_note)} Uncosted sold vehicles: ${esc(totals.sales_without_recorded_acquisition_cost)}.</p>`;
-  }).catch(error => {
-    const target = $("#financial-report-content");
-    if (!target) return;
+    </section><div class="table-wrap"><table class="data-table"><thead><tr><th>Month</th><th>Purchases</th><th>Sales</th></tr></thead><tbody>${report.monthly.map(row => `<tr><td>${esc(dateFmt.format(new Date(`${String(row.month).slice(0, 10)}T12:00:00+05:00`)))}</td><td>${esc(moneyValue(row.purchases))}</td><td>${esc(moneyValue(row.sales))}</td></tr>`).join("") || '<tr><td colspan="3">No business transactions in the reporting period.</td></tr>'}</tbody></table></div><p class="report-note">${esc(report.gross_profit_note)} Uncosted sold vehicles in range: ${esc(totals.sales_without_recorded_acquisition_cost)}. Opening-stock acquisition costs remain unknown.</p>`;
+  } catch (error) {
     target.innerHTML = `<div class="module-gate" role="status"><div><h2>${error.status === 503 ? "Financial reporting is not enabled" : "Financial report unavailable"}</h2><p>${esc(error.message)}</p></div></div>`;
-  });
+  }
 }
 
 async function renderProfile(page) {
@@ -1103,7 +1291,7 @@ function renderVehicleDetail() {
   const overdue = state.detail.documents.some(item => item.status === "EXPIRED");
   const score = Math.max(42, 100 - (overdue ? 18 : 0) - (state.detail.inspections.some(item => item.result === "FAIL") ? 20 : 0));
   const transfer = hasPermission("owners.manage") ? `<button class="button button-quiet button-small" data-action="transfer-owner">Transfer ownership</button>` : "";
-  const edit = hasPermission("vehicles.manage") ? `<button class="button button-quiet button-small" data-action="edit-vehicle" data-id="${vehicle.vehicle_id}">Edit record</button>` : "";
+  const edit = canManageVehicles() ? `<button class="button button-quiet button-small" data-action="edit-vehicle" data-id="${vehicle.vehicle_id}">Edit record</button>` : "";
   $("#page-content").innerHTML = `<button class="detail-back" data-action="back-vehicles">${icon("arrow")}Back to vehicles</button>
     <div class="detail-top"><div><div class="detail-title"><h1>${esc(vehicle.registration_no)}</h1><span class="badge badge-valid">${esc(vehicle.brand)} ${esc(vehicle.model)}</span></div><p class="detail-meta">VIN ${esc(vehicle.vin)} · Ledger record #${esc(vehicle.vehicle_id)}</p></div><span class="trust-score"><i></i>Trust score ${score}/100</span></div>
     <dl class="vehicle-facts"><div><dt>Model year</dt><dd>${esc(vehicle.model_year)}</dd></div><div><dt>Current owner</dt><dd>${esc(state.detail.ownership.find(item => item.ownership_status === "ACTIVE")?.full_name || "Unassigned")}</dd></div><div><dt>Odometer</dt><dd>${latestMileage == null ? "—" : `${esc(latestMileage)} km`}</dd></div><div><dt>Documents</dt><dd>${state.detail.documents.filter(item => item.status === "VALID").length} valid · ${state.detail.documents.filter(item => item.status === "EXPIRED").length} expired</dd></div><div><dt>Fuel / transmission</dt><dd>${esc(vehicle.fuel_type || "—")} / ${esc(vehicle.transmission || "—")}</dd></div></dl>
@@ -1223,12 +1411,14 @@ function openUserForm(userId = "", roleName = "Viewer", isActive = true) {
   $("#user-form-title").textContent = userId ? "Manage user access" : "Create user account";
   $("#user-save").textContent = userId ? "Save access" : "Create account";
   $("#user-form-error").classList.add("hidden");
-  const assignableRoles = state.user.role === "Super Admin"
-    ? ["Viewer", "Staff", "Accountant", "Manager", "Business Owner", "Admin", "Super Admin"]
-    : ["Viewer", "Staff", "Accountant", "Manager", "Business Owner", "Admin"];
+  const actorRank = businessRoleRank[state.user?.role_name] || 0;
+  const assignableRoles = Object.entries(businessRoleRank)
+    .filter(([role, rank]) => role !== "Super Admin" && rank < actorRank)
+    .sort(([, left], [, right]) => left - right)
+    .map(([role]) => role);
   const legacyRole = Boolean(userId && roleName && !assignableRoles.includes(roleName));
   const roleField = legacyRole
-    ? `<p class="form-hint span-two">This account has legacy role “${esc(roleName)}”. Its role assignment is preserved pending an approved mapping. You may change account status without changing its role.</p>`
+    ? `<p class="form-hint span-two">Role changes are restricted for this account. Its current role will be preserved.</p>`
     : `<label>Role <span>*</span><select name="role" required>${assignableRoles.map(role => `<option ${role === (roleName || "Viewer") ? "selected" : ""}>${role}</option>`).join("")}</select></label>`;
   $("#user-fields").innerHTML = userId
     ? `${roleField}<label>Account status <span>*</span><select name="is_active" required><option value="true" ${isActive ? "selected" : ""}>Active</option><option value="false" ${!isActive ? "selected" : ""}>Inactive</option></select></label>`
@@ -1305,8 +1495,10 @@ async function exportCsv() {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
   link.download = "autoledger-vehicles.csv";
+  document.body.append(link);
   link.click();
-  URL.revokeObjectURL(link.href);
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   toast("Vehicle report downloaded.");
 }
 
@@ -1327,7 +1519,9 @@ async function downloadFinancialPdf(path, filename) {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
   link.download = filename;
+  document.body.append(link);
   link.click();
+  link.remove();
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
@@ -1343,7 +1537,9 @@ async function exportVehicleHistoryPdf() {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
   link.download = `autoledger-vehicle-${vehicleId}-history.pdf`;
+  document.body.append(link);
   link.click();
+  link.remove();
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   toast("Vehicle history PDF downloaded.");
 }
@@ -1374,10 +1570,47 @@ async function rerenderPreservingSearch(selector) {
   }
 }
 
+async function sendAssistantMessage(event) {
+  event.preventDefault();
+  const input = $("#assistant-input");
+  const send = $("#assistant-send");
+  const messages = $("#assistant-messages");
+  const message = input.value.trim();
+  if (!message || send.disabled) return;
+  const userBubble = document.createElement("div");
+  userBubble.className = "assistant-message assistant-user";
+  userBubble.textContent = message;
+  messages.append(userBubble);
+  input.value = "";
+  const pending = document.createElement("div");
+  pending.className = "assistant-message assistant-bot assistant-pending";
+  pending.textContent = "Thinking…";
+  messages.append(pending);
+  messages.scrollTop = messages.scrollHeight;
+  send.disabled = true;
+  try {
+    const result = await api("/api/assistant/chat", {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    });
+    pending.textContent = result.answer;
+    pending.classList.remove("assistant-pending");
+  } catch (error) {
+    pending.textContent = error.message;
+    pending.classList.remove("assistant-pending");
+    pending.classList.add("assistant-error");
+  } finally {
+    send.disabled = false;
+    input.focus();
+    messages.scrollTop = messages.scrollHeight;
+  }
+}
+
 function bindEvents() {
   document.addEventListener("submit", event => {
     if (["bootstrap-form", "login-form"].includes(event.target.id)) submitAuth(event);
     if (event.target.id === "vehicle-form") saveVehicle(event);
+    if (event.target.id === "business-form") saveBusiness(event);
     if (event.target.id === "transfer-form") saveTransfer(event);
     if (event.target.id === "user-form") saveUser(event);
     if (event.target.id === "record-form") saveRecord(event);
@@ -1385,6 +1618,7 @@ function bindEvents() {
     if (event.target.id === "commerce-form") saveCommerce(event);
     if (event.target.id === "profile-form") saveProfile(event);
     if (event.target.id === "password-form") changePassword(event);
+    if (event.target.id === "assistant-form") sendAssistantMessage(event);
   });
   document.addEventListener("change", event => {
     if (event.target.id === "business-selector") changeBusiness(event.target.value);
@@ -1403,10 +1637,14 @@ function bindEvents() {
       else if (action === "show-register") renderAuthForm("register");
       else if (action === "retry-auth") showAuth();
       else if (action === "theme") applyTheme(state.theme === "dark" ? "light" : "dark");
+      else if (action === "open-assistant") { $("#assistant-panel").classList.remove("hidden"); $("#assistant-input").focus(); }
+      else if (action === "close-assistant") $("#assistant-panel").classList.add("hidden");
       else if (action === "open-menu") { $("#sidebar").classList.add("open"); $("#sidebar-scrim").classList.remove("hidden"); }
       else if (action === "close-menu") closeMenu();
       else if (action === "new-vehicle") openNewVehicle();
       else if (action === "close-dialog") $("#vehicle-dialog").close();
+      else if (action === "new-business") openBusinessForm();
+      else if (action === "close-business") $("#business-dialog").close();
       else if (action === "close-transfer") $("#transfer-dialog").close();
       else if (action === "close-user") $("#user-dialog").close();
       else if (action === "close-record") $("#record-dialog").close();
@@ -1439,14 +1677,16 @@ function bindEvents() {
         }
       }
       else if (action === "new-commerce") await openCommerceForm(kind);
+      else if (action === "open-commerce-detail") await openCommerceDetail(kind, id);
+      else if (action === "set-payment-status") await setPaymentStatus(id, nav.dataset.status);
       else if (action === "onboard-inventory") await openCommerceForm("inventory", id);
       else if (action === "toggle-inventory") await toggleInventoryStatus(id, nav.dataset.status);
       else if (action === "add-transaction-item") addTransactionItem();
       else if (action === "remove-transaction-line") {
         if ($("#transaction-lines").querySelectorAll(".transaction-line").length > 1) nav.closest(".transaction-line").remove();
       }
-      else if (action === "new-record") openRecordForm(nav.dataset.resource, state.detail?.vehicle.vehicle_id || "");
-      else if (action === "detail-add-record") openRecordForm(nav.dataset.resource, state.detail.vehicle.vehicle_id);
+      else if (action === "new-record") await openRecordForm(nav.dataset.resource, state.detail?.vehicle.vehicle_id || "");
+      else if (action === "detail-add-record") await openRecordForm(nav.dataset.resource, state.detail.vehicle.vehicle_id);
       else if (action === "edit-record") await openEditRecord(nav.dataset.resource, id);
       else if (action === "delete-record") await deleteLedgerRecord(nav.dataset.resource, id);
       else if (action === "edit-vehicle") await openEditVehicle(id);
@@ -1464,6 +1704,8 @@ function bindEvents() {
       else if (action === "print-history") printVehicleHistory();
       else if (action === "export-csv") await exportCsv();
       else if (action === "download-financial-pdf") await downloadFinancialPdf(nav.dataset.path, nav.dataset.filename);
+      else if (action === "refresh-page") await renderPage();
+      else if (action === "financial-report-filter") await loadFinancialReport();
       else if (action === "page-prev" && state.pageNumber > 1) { state.pageNumber--; await renderPage(); }
       else if (action === "page-next") { state.pageNumber++; await renderPage(); }
       else if (action === "sort-direction") { state.vehicleFilters.direction = state.vehicleFilters.direction === "asc" ? "desc" : "asc"; await renderPage(); }
@@ -1478,6 +1720,30 @@ function bindEvents() {
   });
 
   document.addEventListener("change", event => {
+    if (event.target.name === "parent") {
+      const option = event.target.selectedOptions[0];
+      const amount = $("#commerce-form [name='amount']");
+      const hint = $("#payment-balance-hint");
+      if (amount && option?.dataset.balance) {
+        amount.max = option.dataset.balance;
+        if (hint) hint.textContent = `Maximum outstanding balance: ${moneyValue(option.dataset.balance)}.`;
+      }
+    }
+    if (event.target.name === "vehicle_source") {
+      const line = event.target.closest(".transaction-line");
+      const existing = line?.querySelector(".purchase-existing-line");
+      const newVehicle = line?.querySelector(".purchase-new-vehicle");
+      if (existing) existing.classList.toggle("hidden", event.target.value !== "existing");
+      if (newVehicle) newVehicle.classList.toggle("hidden", event.target.value !== "new");
+      const existingSelect = existing?.querySelector('[name="vehicle_id"]');
+      const newInputs = newVehicle?.querySelectorAll("input");
+      if (existingSelect) existingSelect.required = event.target.value === "existing";
+      newInputs?.forEach(input => {
+        if (["vin", "registration_no", "brand", "model", "model_year"].includes(input.name)) {
+          input.required = event.target.value === "new";
+        }
+      });
+    }
     if (event.target.id === "vehicle-brand") state.vehicleFilters.brand = event.target.value;
     if (event.target.id === "vehicle-fuel") state.vehicleFilters.fuel_type = event.target.value;
     if (event.target.id === "vehicle-year") state.vehicleFilters.model_year = event.target.value;

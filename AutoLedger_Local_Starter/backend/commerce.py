@@ -1,5 +1,6 @@
 import json
 import secrets
+from datetime import date
 from decimal import Decimal
 from html import escape
 from io import BytesIO
@@ -45,18 +46,22 @@ from backend.security import require_business_permissions as require_permissions
 router = APIRouter(prefix="/api", tags=["Commerce and inventory"])
 
 COMMERCE_COLUMNS = {
+    "suppliers": {"supplier_id", "business_id"},
+    "customers": {"customer_id", "business_id"},
     "purchases": {
         "purchase_reference",
         "purchase_status",
         "received_at",
+        "business_id",
     },
-    "sales": {"sale_reference", "sale_status"},
+    "sales": {"sale_reference", "sale_status", "business_id"},
     "purchase_items": {
         "purchase_item_id",
         "purchase_id",
         "vehicle_id",
         "purchase_price",
         "condition_at_purchase",
+        "business_id",
     },
     "sale_items": {
         "sale_item_id",
@@ -66,6 +71,7 @@ COMMERCE_COLUMNS = {
         "discount_amount",
         "tax_amount",
         "line_total",
+        "business_id",
     },
     "vehicle_inventory": {
         "vehicle_id",
@@ -78,6 +84,7 @@ COMMERCE_COLUMNS = {
         "source_reference",
         "status_changed_at",
         "updated_at",
+        "business_id",
     },
     "payments": {
         "payment_id",
@@ -92,6 +99,7 @@ COMMERCE_COLUMNS = {
         "payment_date",
         "external_reference",
         "idempotency_key",
+        "business_id",
     },
 }
 COMMERCE_TRIGGERS = {
@@ -133,8 +141,8 @@ def _require_commerce_schema(cursor) -> None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                "Commerce schema is not installed. Database migrations are "
-                "proposed only and require separate approval."
+                "Commerce or business-scope schema is incomplete. Verify the Phase 4 commerce tables "
+                "and Phase 7 business_id columns; proposed migrations require separate approval."
             ),
         )
 
@@ -192,8 +200,8 @@ def _set_business(cursor, business_id: int) -> None:
     cursor.execute("SELECT set_config('app.business_id', %s, true)", (str(business_id),))
 
 
-def _include_unassigned(user) -> bool:
-    return user["role_name"] == "Super Admin"
+def _include_unassigned(_user) -> bool:
+    return False
 
 
 def _audit(
@@ -338,6 +346,7 @@ def _insert_payment(
     business_id: int,
     external_reference: str | None = None,
     idempotency_key: str | None = None,
+    payment_date=None,
 ) -> int:
     _assert_payment_fits(cursor, parent_kind, parent_id, business_id, amount, payment_status)
     parent_column = "purchase_id" if parent_kind == "purchase" else "sale_id"
@@ -348,8 +357,9 @@ def _insert_payment(
             """
             INSERT INTO payments
                 (payment_reference, business_id, {}, amount, currency, payment_kind,
-                 payment_status, payment_method, external_reference, idempotency_key)
-            VALUES (%s, %s, %s, %s, 'PKR', 'PAYMENT', %s, %s, %s, %s)
+                 payment_status, payment_method, payment_date, external_reference, idempotency_key)
+            VALUES (%s, %s, %s, %s, 'PKR', 'PAYMENT', %s, %s,
+                    COALESCE(%s, CURRENT_TIMESTAMP), %s, %s)
             RETURNING payment_id
             """
         ).format(sql.Identifier(parent_column)),
@@ -360,6 +370,7 @@ def _insert_payment(
             amount,
             payment_status,
             payment_method,
+            payment_date,
             external_reference,
             idempotency_key,
         ),
@@ -478,6 +489,39 @@ def _sale_response(
         )
         result["items"] = [dict(item) for item in cursor.fetchall()]
     return result
+
+
+def _initial_payment_matches(
+    cursor,
+    parent_kind: str,
+    parent_id: int,
+    business_id: int,
+    payment,
+) -> bool:
+    parent_column = "purchase_id" if parent_kind == "purchase" else "sale_id"
+    cursor.execute(
+        sql.SQL(
+            """
+            SELECT amount, payment_method, payment_status, payment_date
+            FROM payments
+            WHERE business_id = %s AND {} = %s AND idempotency_key = %s
+            """
+        ).format(sql.Identifier(parent_column)),
+        (business_id, parent_id, f"{parent_kind}-{parent_id}-initial-payment"),
+    )
+    existing = cursor.fetchone()
+    if payment is None:
+        return existing is None
+    return bool(
+        existing
+        and Decimal(existing["amount"]) == payment.amount
+        and existing["payment_method"] == payment.payment_method
+        and existing["payment_status"] == payment.payment_status
+        and (
+            payment.payment_date is None
+            or existing["payment_date"].date() == payment.payment_date
+        )
+    )
 
 
 def _supplier_update(cursor, supplier_id: int, business_id: int, values: dict) -> dict:
@@ -931,7 +975,11 @@ def list_purchases(user=Depends(require_permissions("purchases.read"))):
 
 
 @router.post("/purchases", status_code=201, response_model=PurchaseResponse)
-def create_purchase(payload: PurchaseCreate, user=Depends(require_permissions("purchases.manage"))):
+def create_purchase(
+    payload: PurchaseCreate,
+    response: Response,
+    user=Depends(require_permissions("purchases.manage")),
+):
     total = sum((item.purchase_price for item in payload.items), Decimal("0.00"))
     if total > Decimal("9999999999.99"):
         raise HTTPException(status_code=422, detail="Purchase total exceeds the supported amount.")
@@ -944,6 +992,101 @@ def create_purchase(payload: PurchaseCreate, user=Depends(require_permissions("p
         with conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 _require_commerce_schema(cur)
+                if payload.purchase_reference:
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock(%s, hashtext(%s))",
+                        (user["business_id"], f"purchase:{reference}"),
+                    )
+                    cur.execute(
+                        """
+                        SELECT purchase_id FROM purchases
+                        WHERE business_id = %s AND purchase_reference = %s
+                        """,
+                        (user["business_id"], reference),
+                    )
+                    existing_purchase = cur.fetchone()
+                    if existing_purchase:
+                        existing = _purchase_response(
+                            cur,
+                            existing_purchase["purchase_id"],
+                            user["business_id"],
+                            True,
+                        )
+                        items_match = len(existing["items"]) == len(payload.items)
+                        for item in payload.items:
+                            if item.vehicle_id is not None:
+                                existing_item = next(
+                                    (
+                                        row for row in existing["items"]
+                                        if row["vehicle_id"] == item.vehicle_id
+                                    ),
+                                    None,
+                                )
+                            else:
+                                new_vehicle = item.new_vehicle
+                                existing_item = next(
+                                    (
+                                        row for row in existing["items"]
+                                        if row["vin"] == new_vehicle.vin.strip().upper()
+                                        and row["registration_no"]
+                                        == new_vehicle.registration_no.strip().upper()
+                                    ),
+                                    None,
+                                )
+                            if (
+                                existing_item is None
+                                or Decimal(existing_item["purchase_price"]) != item.purchase_price
+                                or existing_item["condition_at_purchase"] != item.condition_at_purchase
+                            ):
+                                items_match = False
+                                break
+                            if item.new_vehicle is not None:
+                                cur.execute(
+                                    """
+                                    SELECT brand, model, model_year, color, fuel_type,
+                                           transmission, engine_no
+                                    FROM vehicles
+                                    WHERE vehicle_id = %s AND business_id = %s
+                                    """,
+                                    (existing_item["vehicle_id"], user["business_id"]),
+                                )
+                                vehicle = cur.fetchone()
+                                new_vehicle = item.new_vehicle
+                                if vehicle is None or any(
+                                    vehicle[field] != expected
+                                    for field, expected in (
+                                        ("brand", new_vehicle.brand.strip()),
+                                        ("model", new_vehicle.model.strip()),
+                                        ("model_year", new_vehicle.model_year),
+                                        ("color", new_vehicle.color),
+                                        ("fuel_type", new_vehicle.fuel_type),
+                                        ("transmission", new_vehicle.transmission),
+                                        ("engine_no", new_vehicle.engine_no),
+                                    )
+                                ):
+                                    items_match = False
+                                    break
+                        matches_request = (
+                            existing["supplier_id"] == payload.supplier_id
+                            and existing["purchase_date"] == payload.purchase_date
+                            and Decimal(existing["total_amount"]) == total
+                            and existing["purchase_status"] == "RECEIVED"
+                            and items_match
+                            and _initial_payment_matches(
+                                cur,
+                                "purchase",
+                                existing["purchase_id"],
+                                user["business_id"],
+                                payload.initial_payment,
+                            )
+                        )
+                        if not matches_request:
+                            raise HTTPException(
+                                status_code=409,
+                                detail="This purchase reference already exists with different details.",
+                            )
+                        response.status_code = status.HTTP_200_OK
+                        return existing
                 cur.execute(
                     """
                     SELECT COALESCE((to_jsonb(s)->>'is_active')::boolean, TRUE) AS is_active
@@ -969,13 +1112,75 @@ def create_purchase(payload: PurchaseCreate, user=Depends(require_permissions("p
                 )
                 purchase_id = cur.fetchone()["purchase_id"]
                 for item in payload.items:
+                    vehicle_id = item.vehicle_id
+                    if item.new_vehicle is not None:
+                        new_vehicle = item.new_vehicle
+                        cur.execute(
+                            """
+                            INSERT INTO vehicles
+                                (business_id, vin, registration_no, brand, model, model_year,
+                                 color, fuel_type, transmission, engine_no)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            RETURNING vehicle_id
+                            """,
+                            (
+                                user["business_id"],
+                                new_vehicle.vin.strip().upper(),
+                                new_vehicle.registration_no.strip().upper(),
+                                new_vehicle.brand.strip(),
+                                new_vehicle.model.strip(),
+                                new_vehicle.model_year,
+                                new_vehicle.color,
+                                new_vehicle.fuel_type,
+                                new_vehicle.transmission,
+                                new_vehicle.engine_no,
+                            ),
+                        )
+                        vehicle_id = cur.fetchone()["vehicle_id"]
+                    else:
+                        cur.execute(
+                            """
+                            SELECT vi.stock_status
+                            FROM vehicle_inventory vi
+                            WHERE vi.vehicle_id = %s
+                              AND vi.business_id = %s
+                            """,
+                            (vehicle_id, user["business_id"]),
+                        )
+                        existing_stock = cur.fetchone()
+                        if existing_stock and existing_stock["stock_status"] == "AVAILABLE":
+                            raise HTTPException(
+                                status_code=409,
+                                detail="A vehicle in available opening stock cannot be received as a duplicate purchase.",
+                            )
+                        cur.execute(
+                            """
+                            UPDATE vehicle_inventory
+                            SET stock_status = 'AVAILABLE',
+                                vehicle_condition = %s,
+                                sold_sale_id = NULL,
+                                reserved_for_sale_id = NULL,
+                                source_note = %s,
+                                status_changed_at = CURRENT_TIMESTAMP,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE vehicle_id = %s
+                              AND business_id = %s
+                              AND stock_status = 'SOLD'
+                            """,
+                            (
+                                item.condition_at_purchase,
+                                f"Reacquired through received purchase {reference}",
+                                vehicle_id,
+                                user["business_id"],
+                            ),
+                        )
                     cur.execute(
                         """
                         INSERT INTO purchase_items
                             (business_id, purchase_id, vehicle_id, purchase_price, condition_at_purchase)
                         VALUES (%s, %s, %s, %s, %s)
                         """,
-                        (user["business_id"], purchase_id, item.vehicle_id, item.purchase_price, item.condition_at_purchase),
+                        (user["business_id"], purchase_id, vehicle_id, item.purchase_price, item.condition_at_purchase),
                     )
                 cur.execute(
                     "UPDATE purchases SET total_amount = %s WHERE purchase_id = %s AND business_id = %s",
@@ -1029,6 +1234,7 @@ def create_purchase(payload: PurchaseCreate, user=Depends(require_permissions("p
                         user["user_id"],
                         user["business_id"],
                         idempotency_key=f"purchase-{purchase_id}-initial-payment",
+                        payment_date=payload.initial_payment.payment_date,
                     )
                 result = _purchase_response(cur, purchase_id, user["business_id"], True)
         return result
@@ -1088,7 +1294,11 @@ def list_sales(user=Depends(require_permissions("sales.read"))):
 
 
 @router.post("/sales", status_code=201, response_model=SaleResponse)
-def create_sale(payload: SaleCreate, user=Depends(require_permissions("sales.manage"))):
+def create_sale(
+    payload: SaleCreate,
+    response: Response,
+    user=Depends(require_permissions("sales.manage")),
+):
     total = sum(
         (item.selling_price - item.discount_amount + item.tax_amount for item in payload.items),
         Decimal("0.00"),
@@ -1105,6 +1315,61 @@ def create_sale(payload: SaleCreate, user=Depends(require_permissions("sales.man
         with conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 _require_commerce_schema(cur)
+                if payload.sale_reference:
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock(%s, hashtext(%s))",
+                        (user["business_id"], f"sale:{reference}"),
+                    )
+                    cur.execute(
+                        """
+                        SELECT sale_id FROM sales
+                        WHERE business_id = %s AND sale_reference = %s
+                        """,
+                        (user["business_id"], reference),
+                    )
+                    existing_sale = cur.fetchone()
+                    if existing_sale:
+                        existing = _sale_response(
+                            cur,
+                            existing_sale["sale_id"],
+                            user["business_id"],
+                            True,
+                        )
+                        existing_items = {
+                            item["vehicle_id"]: item for item in existing["items"]
+                        }
+                        items_match = len(existing_items) == len(payload.items)
+                        for item in payload.items:
+                            existing_item = existing_items.get(item.vehicle_id)
+                            if (
+                                existing_item is None
+                                or Decimal(existing_item["selling_price"]) != item.selling_price
+                                or Decimal(existing_item["discount_amount"]) != item.discount_amount
+                                or Decimal(existing_item["tax_amount"]) != item.tax_amount
+                            ):
+                                items_match = False
+                                break
+                        matches_request = (
+                            existing["customer_id"] == payload.customer_id
+                            and existing["sale_date"] == payload.sale_date
+                            and Decimal(existing["total_amount"]) == total
+                            and existing["sale_status"] == "COMPLETED"
+                            and items_match
+                            and _initial_payment_matches(
+                                cur,
+                                "sale",
+                                existing["sale_id"],
+                                user["business_id"],
+                                payload.initial_payment,
+                            )
+                        )
+                        if not matches_request:
+                            raise HTTPException(
+                                status_code=409,
+                                detail="This sale reference already exists with different details.",
+                            )
+                        response.status_code = status.HTTP_200_OK
+                        return existing
                 cur.execute(
                     """
                     SELECT COALESCE((to_jsonb(c)->>'is_active')::boolean, TRUE) AS is_active
@@ -1172,6 +1437,27 @@ def create_sale(payload: SaleCreate, user=Depends(require_permissions("sales.man
                 cur.execute("UPDATE sales SET total_amount = %s WHERE sale_id = %s AND business_id = %s", (total, sale_id, user["business_id"]))
                 cur.execute("UPDATE sales SET sale_status = 'CONFIRMED' WHERE sale_id = %s AND business_id = %s", (sale_id, user["business_id"]))
                 cur.execute("UPDATE sales SET sale_status = 'COMPLETED' WHERE sale_id = %s AND business_id = %s", (sale_id, user["business_id"]))
+                cur.execute(
+                    """
+                    UPDATE vehicle_inventory vi
+                    SET stock_status = 'SOLD',
+                        sold_sale_id = %s,
+                        reserved_for_sale_id = NULL,
+                        status_changed_at = CURRENT_TIMESTAMP,
+                        updated_at = CURRENT_TIMESTAMP
+                    FROM sale_items si
+                    WHERE si.sale_id = %s
+                      AND si.business_id = %s
+                      AND vi.vehicle_id = si.vehicle_id
+                      AND vi.business_id = %s
+                    """,
+                    (sale_id, sale_id, user["business_id"], user["business_id"]),
+                )
+                if cur.rowcount != len(vehicle_ids):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Sale inventory update failed. No transaction was committed.",
+                    )
                 if payload.initial_payment:
                     _insert_payment(
                         cur,
@@ -1183,6 +1469,7 @@ def create_sale(payload: SaleCreate, user=Depends(require_permissions("sales.man
                         user["user_id"],
                         user["business_id"],
                         idempotency_key=f"sale-{sale_id}-initial-payment",
+                        payment_date=payload.initial_payment.payment_date,
                     )
                 result = _sale_response(cur, sale_id, user["business_id"], True)
         return result
@@ -1226,8 +1513,8 @@ def list_inventory(
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             _require_commerce_schema(cur)
-            filters = []
-            filter_params: list[object] = []
+            filters = ["v.business_id = %s"]
+            filter_params: list[object] = [user["business_id"]]
             if q.strip():
                 term = f"%{q.strip()}%"
                 filters.append("(v.vin ILIKE %s OR v.registration_no ILIKE %s OR v.brand ILIKE %s OR v.model ILIKE %s)")
@@ -1342,6 +1629,77 @@ def list_inventory(
         conn.close()
 
 
+@router.post("/inventory/bulk-onboard")
+def bulk_onboard_inventory(payload: dict, user=Depends(require_permissions("inventory.manage"))):
+    vehicle_ids = payload.get("vehicle_ids") if isinstance(payload, dict) else None
+
+    if not isinstance(vehicle_ids, list) or not vehicle_ids:
+        raise HTTPException(status_code=422, detail="Provide a non-empty vehicle_ids list.")
+    if len(vehicle_ids) > 100:
+        raise HTTPException(status_code=422, detail="Maximum 100 vehicles per request.")
+    if any(type(x) is not int or x <= 0 for x in vehicle_ids):
+        raise HTTPException(status_code=422, detail="Vehicle IDs must be positive integers.")
+
+    requested_ids = list(dict.fromkeys(vehicle_ids))
+    note = "Existing business stock confirmed by owner"
+    conn = get_connection()
+
+    try:
+        with conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                _require_commerce_schema(cur)
+                _set_actor(cur, user["user_id"])
+                _set_business(cur, user["business_id"])
+
+                cur.execute(
+                    "SELECT vehicle_id FROM vehicles WHERE vehicle_id = ANY(%s) AND business_id = %s",
+                    (requested_ids, user["business_id"]),
+                )
+                found_ids = {r["vehicle_id"] for r in cur.fetchall()}
+                not_found_ids = sorted(set(requested_ids) - found_ids)
+
+                cur.execute(
+                    "SELECT vehicle_id FROM vehicle_inventory WHERE vehicle_id = ANY(%s) AND business_id = %s",
+                    (requested_ids, user["business_id"]),
+                )
+                already_tracked_ids = {r["vehicle_id"] for r in cur.fetchall()}
+
+                eligible_ids = sorted(found_ids - already_tracked_ids)
+                inserted_ids = []
+
+                if eligible_ids:
+                    cur.execute(
+                        """
+                        INSERT INTO vehicle_inventory
+                            (business_id, vehicle_id, stock_status, vehicle_condition,
+                             asking_price, source_note, source_reference,
+                             status_changed_at, updated_at)
+                        SELECT %s, v.vehicle_id, 'AVAILABLE', 'UNKNOWN',
+                               NULL, %s, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+                        FROM vehicles v
+                        WHERE v.vehicle_id = ANY(%s)
+                          AND v.business_id = %s
+                        ON CONFLICT (vehicle_id) DO NOTHING
+                        RETURNING vehicle_id
+                        """,
+                        (user["business_id"], note, eligible_ids, user["business_id"]),
+                    )
+                    inserted_ids = sorted(r["vehicle_id"] for r in cur.fetchall())
+
+        return {
+            "message": "Bulk inventory onboarding completed.",
+            "requested_count": len(requested_ids),
+            "inserted_count": len(inserted_ids),
+            "inserted_ids": inserted_ids,
+            "already_tracked_ids": sorted(already_tracked_ids),
+            "not_found_ids": not_found_ids,
+            "stock_status": "AVAILABLE",
+            "vehicle_condition": "UNKNOWN",
+        }
+    finally:
+        conn.close()
+
+
 @router.post("/inventory/{vehicle_id}", status_code=201, response_model=InventoryResponse)
 def onboard_inventory(vehicle_id: int, payload: InventoryOnboard, user=Depends(require_permissions("inventory.manage"))):
     note = payload.source_note.strip()
@@ -1418,8 +1776,9 @@ def _inventory_item(
              OR (vi.business_id IS NULL AND %s)
          )
         WHERE v.vehicle_id = %s
+          AND v.business_id = %s
         """,
-        (business_id, include_unassigned, business_id, include_unassigned, vehicle_id),
+        (business_id, include_unassigned, business_id, include_unassigned, vehicle_id, business_id),
     )
     row = cursor.fetchone()
     if row is None:
@@ -1525,7 +1884,7 @@ def list_payments(
                        currency, payment_kind, payment_status, payment_method,
                        payment_date, external_reference
                 FROM payments
-                WHERE business_id = %s OR (business_id IS NULL AND %s)
+                WHERE (business_id = %s OR (business_id IS NULL AND %s))
                   AND (%s IS NULL OR purchase_id = %s)
                   AND (%s IS NULL OR sale_id = %s)
                 ORDER BY payment_date DESC, payment_id DESC
@@ -1562,7 +1921,8 @@ def create_payment(payload: PaymentCreate, user=Depends(require_permissions("pay
                     cur.execute(
                         """
                         SELECT payment_id, purchase_id, sale_id, amount,
-                               payment_method, payment_status, external_reference
+                               payment_method, payment_status, external_reference,
+                               payment_date
                         FROM payments WHERE idempotency_key = %s AND business_id = %s FOR UPDATE
                         """,
                         (idempotency_key, user["business_id"]),
@@ -1574,8 +1934,13 @@ def create_payment(payload: PaymentCreate, user=Depends(require_permissions("pay
                             and existing["sale_id"] == payload.sale_id
                             and Decimal(existing["amount"]) == payload.amount
                             and existing["payment_method"] == payload.payment_method
+                            and existing["payment_status"] == payload.payment_status
                             and existing["external_reference"]
                             == _normalize_optional(payload.external_reference)
+                            and (
+                                payload.payment_date is None
+                                or existing["payment_date"].date() == payload.payment_date
+                            )
                         )
                         if not same_request:
                             raise HTTPException(
@@ -1595,6 +1960,7 @@ def create_payment(payload: PaymentCreate, user=Depends(require_permissions("pay
                             user["business_id"],
                             _normalize_optional(payload.external_reference),
                             idempotency_key,
+                            payload.payment_date,
                         )
                 else:
                     payment_id = _insert_payment(
@@ -1607,6 +1973,7 @@ def create_payment(payload: PaymentCreate, user=Depends(require_permissions("pay
                         user["user_id"],
                         user["business_id"],
                         _normalize_optional(payload.external_reference),
+                        payment_date=payload.payment_date,
                     )
                 result = _payment_item(cur, payment_id, user["business_id"])
         return result
@@ -1712,6 +2079,70 @@ def _transaction_pdf(title: str, details: list[tuple[str, object]], items: list[
     return buffer.getvalue()
 
 
+@router.get("/purchases/{purchase_id}/document.pdf", tags=["Financial reports"])
+def purchase_document(purchase_id: int, user=Depends(require_permissions("purchases.read", "invoices.read"))):
+    conn = get_connection()
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            _require_commerce_schema(cur)
+            purchase = _purchase_response(
+                cur,
+                purchase_id,
+                user["business_id"],
+                True,
+                _include_unassigned(user),
+            )
+            if not purchase["items"]:
+                raise HTTPException(status_code=409, detail="This purchase has no vehicle lines.")
+            if purchase["purchase_status"] != "RECEIVED":
+                raise HTTPException(status_code=409, detail="A purchase document is available only for a received purchase.")
+            cur.execute(
+                """
+                SELECT supplier_name, phone, email
+                FROM suppliers
+                WHERE supplier_id = %s
+                  AND (business_id = %s OR (business_id IS NULL AND %s))
+                """,
+                (
+                    purchase["supplier_id"],
+                    user["business_id"],
+                    _include_unassigned(user),
+                ),
+            )
+            supplier = cur.fetchone()
+        item_rows = [["Vehicle", "VIN", "Condition", "Purchase price"]]
+        for item in purchase["items"]:
+            item_rows.append([
+                f"{item['registration_no']}",
+                item["vin"],
+                item["condition_at_purchase"],
+                f"PKR {item['purchase_price']}",
+            ])
+        pdf = _transaction_pdf(
+            "AutoLedger Purchase Document",
+            [
+                ("Purchase reference", purchase["purchase_reference"] or f"PURCHASE-{purchase_id}"),
+                ("Purchase date", purchase["purchase_date"]),
+                ("Supplier", supplier["supplier_name"] if supplier else "Supplier record unavailable"),
+                ("Supplier phone", supplier["phone"] or "—" if supplier else "—"),
+                ("Supplier email", supplier["email"] or "—" if supplier else "—"),
+            ],
+            item_rows,
+            [
+                ("Total", purchase["total_amount"] or Decimal("0.00")),
+                ("Paid", purchase["paid_amount"]),
+                ("Balance due", purchase["balance_due"]),
+            ],
+        )
+        return Response(
+            content=pdf,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="autoledger-purchase-{purchase_id}.pdf"'},
+        )
+    finally:
+        conn.close()
+
+
 @router.get("/sales/{sale_id}/invoice.pdf", tags=["Financial reports"])
 def sale_invoice(sale_id: int, user=Depends(require_permissions("invoices.read", "sales.read"))):
     conn = get_connection()
@@ -1791,7 +2222,7 @@ def sale_invoice(sale_id: int, user=Depends(require_permissions("invoices.read",
         return Response(
             content=pdf,
             media_type="application/pdf",
-            headers={"Content-Disposition": f'attachment; filename="autledger-invoice-{sale_id}.pdf"'},
+            headers={"Content-Disposition": f'attachment; filename="autoledger-invoice-{sale_id}.pdf"'},
         )
     finally:
         conn.close()
@@ -1820,7 +2251,7 @@ def payment_receipt(payment_id: int, user=Depends(require_permissions("invoices.
                 user["business_id"],
                 include_unassigned=_include_unassigned(user),
             )
-            settled, _pending = _payment_totals(
+            settled, _ = _payment_totals(
                 cur,
                 parent_kind,
                 parent_id,
@@ -1865,7 +2296,13 @@ def payment_receipt(payment_id: int, user=Depends(require_permissions("invoices.
 
 
 @router.get("/reports/financial", tags=["Financial reports"])
-def financial_report(user=Depends(require_permissions("reports.financial", "financial.read"))):
+def financial_report(
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    user=Depends(require_permissions("reports.financial")),
+):
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(status_code=422, detail="date_from cannot be later than date_to.")
     conn = get_connection()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -1885,6 +2322,11 @@ def financial_report(user=Depends(require_permissions("reports.financial", "fina
                     WHERE p.business_id = %s
                     GROUP BY p.purchase_id
                 ),
+                purchase_period AS (
+                    SELECT * FROM purchase_balance
+                    WHERE (%s::date IS NULL OR purchase_date >= %s::date)
+                      AND (%s::date IS NULL OR purchase_date <= %s::date)
+                ),
                 sale_balance AS (
                     SELECT s.sale_id, s.customer_id, s.sale_date,
                            s.sale_status, COALESCE(s.total_amount, 0) AS total_amount,
@@ -1897,16 +2339,26 @@ def financial_report(user=Depends(require_permissions("reports.financial", "fina
                                          AND pm.business_id = s.business_id
                     WHERE s.business_id = %s
                     GROUP BY s.sale_id
+                ),
+                sale_period AS (
+                    SELECT * FROM sale_balance
+                    WHERE (%s::date IS NULL OR sale_date >= %s::date)
+                      AND (%s::date IS NULL OR sale_date <= %s::date)
                 )
                 SELECT
-                    COALESCE((SELECT SUM(total_amount) FROM purchase_balance WHERE purchase_status = 'RECEIVED'), 0) AS total_purchases,
-                    COALESCE((SELECT SUM(LEAST(paid_amount, total_amount)) FROM purchase_balance WHERE purchase_status = 'RECEIVED'), 0) AS paid_to_suppliers,
+                    COALESCE((SELECT SUM(total_amount) FROM purchase_period WHERE purchase_status = 'RECEIVED'), 0) AS total_purchases,
+                    COALESCE((SELECT SUM(LEAST(paid_amount, total_amount)) FROM purchase_period WHERE purchase_status = 'RECEIVED'), 0) AS paid_to_suppliers,
                     COALESCE((SELECT SUM(GREATEST(total_amount - paid_amount, 0)) FROM purchase_balance WHERE purchase_status = 'RECEIVED'), 0) AS supplier_balance_due,
-                    COALESCE((SELECT SUM(total_amount) FROM sale_balance WHERE sale_status = 'COMPLETED'), 0) AS total_sales,
-                    COALESCE((SELECT SUM(LEAST(paid_amount, total_amount)) FROM sale_balance WHERE sale_status = 'COMPLETED'), 0) AS collected_from_customers,
+                    COALESCE((SELECT SUM(total_amount) FROM sale_period WHERE sale_status = 'COMPLETED'), 0) AS total_sales,
+                    COALESCE((SELECT SUM(LEAST(paid_amount, total_amount)) FROM sale_period WHERE sale_status = 'COMPLETED'), 0) AS collected_from_customers,
                     COALESCE((SELECT SUM(GREATEST(total_amount - paid_amount, 0)) FROM sale_balance WHERE sale_status = 'COMPLETED'), 0) AS customer_balance_due
                 """,
-                (user["business_id"], user["business_id"]),
+                (
+                    user["business_id"],
+                    date_from, date_from, date_to, date_to,
+                    user["business_id"],
+                    date_from, date_from, date_to, date_to,
+                ),
             )
             totals = dict(cur.fetchone())
             cur.execute(
@@ -1916,20 +2368,22 @@ def financial_report(user=Depends(require_permissions("reports.financial", "fina
                            SUM(total_amount) AS purchases, 0::NUMERIC AS sales
                     FROM purchases
                     WHERE business_id = %s AND purchase_status = 'RECEIVED'
-                      AND purchase_date >= date_trunc('month', CURRENT_DATE) - INTERVAL '11 months'
+                      AND purchase_date >= COALESCE(%s::date, date_trunc('month', CURRENT_DATE) - INTERVAL '11 months')
+                      AND purchase_date <= COALESCE(%s::date, CURRENT_DATE)
                     GROUP BY 1
                     UNION ALL
                     SELECT date_trunc('month', sale_date)::DATE AS month,
                            0::NUMERIC AS purchases, SUM(total_amount) AS sales
                     FROM sales
                     WHERE business_id = %s AND sale_status = 'COMPLETED'
-                      AND sale_date >= date_trunc('month', CURRENT_DATE) - INTERVAL '11 months'
+                      AND sale_date >= COALESCE(%s::date, date_trunc('month', CURRENT_DATE) - INTERVAL '11 months')
+                      AND sale_date <= COALESCE(%s::date, CURRENT_DATE)
                     GROUP BY 1
                 )
                 SELECT month, SUM(purchases) AS purchases, SUM(sales) AS sales
                 FROM monthly GROUP BY month ORDER BY month
                 """,
-                (user["business_id"], user["business_id"]),
+                (user["business_id"], date_from, date_to, user["business_id"], date_from, date_to),
             )
             monthly = cur.fetchall()
             cur.execute(
@@ -1953,14 +2407,17 @@ def financial_report(user=Depends(require_permissions("reports.financial", "fina
                 ) ac ON TRUE
                 WHERE s.business_id = %s AND si.business_id = s.business_id
                   AND s.sale_status = 'COMPLETED'
+                  AND (%s::date IS NULL OR s.sale_date >= %s::date)
+                  AND (%s::date IS NULL OR s.sale_date <= %s::date)
                 """,
-                (user["business_id"],),
+                (user["business_id"], date_from, date_from, date_to, date_to),
             )
             profit = dict(cur.fetchone())
         totals.update(profit)
         return {
             "currency": "PKR",
             "tax_policy": "No tax",
+            "reporting_period": {"date_from": date_from, "date_to": date_to},
             "totals": totals,
             "monthly": monthly,
             "gross_profit_note": (

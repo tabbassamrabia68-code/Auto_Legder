@@ -15,6 +15,15 @@ from backend.schemas import validate_record
 def connection():
     database = get_connection()
     try:
+        with database.cursor() as cursor:
+            cursor.execute(
+                "SELECT business_id FROM vehicle_inventory ORDER BY vehicle_id LIMIT 1"
+            )
+            business_id = cursor.fetchone()[0]
+            cursor.execute(
+                "SELECT set_config('app.business_id', %s, TRUE)",
+                (str(business_id),),
+            )
         yield database
     finally:
         database.rollback()
@@ -109,9 +118,22 @@ def test_ownership_transfer_is_atomic_and_single_active(connection):
         current = cursor.fetchone()
         if current is None:
             pytest.skip("Vehicle 1 needs an active ownership row for this test.")
-        cursor.execute("SELECT MIN(owner_id) FROM owners WHERE owner_id <> %s", (current[1],))
+        cursor.execute("SELECT business_id FROM vehicle_inventory WHERE vehicle_id = 1")
+        business_id = cursor.fetchone()[0]
+        cursor.execute(
+            "SELECT MIN(owner_id) FROM owners WHERE owner_id <> %s AND business_id = %s",
+            (current[1], business_id),
+        )
         new_owner_id = cursor.fetchone()[0]
         transfer_date = max(date.today(), current[2])
+        cursor.execute(
+            """
+            SELECT COUNT(*) FROM audit_logs
+            WHERE entity_name='ownership_records' AND entity_id=%s
+            """,
+            (current[0],),
+        )
+        previous_audit_count = cursor.fetchone()[0]
 
         cursor.execute("SELECT transfer_ownership(%s, %s, %s)", (1, new_owner_id, transfer_date))
         new_ownership_id = cursor.fetchone()[0]
@@ -134,11 +156,10 @@ def test_ownership_transfer_is_atomic_and_single_active(connection):
             """
             SELECT COUNT(*) FROM audit_logs
             WHERE entity_name='ownership_records' AND entity_id IN (%s, %s)
-              AND action IN ('UPDATE', 'INSERT')
             """,
             (current[0], new_ownership_id),
         )
-        assert cursor.fetchone()[0] == 2
+        assert cursor.fetchone()[0] - previous_audit_count == 2
     connection.rollback()
 
 

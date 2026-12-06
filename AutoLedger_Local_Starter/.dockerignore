@@ -7,3 +7,16 @@ __pycache__/
 *.dump
 *.zip
 tests/
+
+# AutoLedger secrets and local-only files
+.env.cloud-test
+.env.*
+!.env.example
+
+# Backups and temporary files
+*.backup*
+*.bak
+*.before-*
+
+# Local database backups
+AutoLedgerBackups/

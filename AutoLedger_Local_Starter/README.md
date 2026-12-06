@@ -50,21 +50,22 @@ reset, reseed, or migration script:
 
 ```powershell
 Set-Location 'C:\Users\<you>\Desktop\Auto_legder'
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start.ps1 -Port 8001
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ..\start.ps1 -Port 8002
 ```
 
 `-ExecutionPolicy Bypass` applies to that PowerShell process only; it does not
-change the machine's execution policy. The server binds to `127.0.0.1:8001`.
+change the machine's execution policy. The server binds to `127.0.0.1:8002`.
 
-Open <http://127.0.0.1:8001>. On first use, set a password for the existing
+Open <http://127.0.0.1:8002>. On first use, set a password for the existing
 Admin account shown on the setup screen. Existing user rows are preserved;
 their `password_hash` remains null until each account is given a password.
-The first Admin password setup is one-time. Create other users from **Team
-access** or allow read-only viewers to register from the sign-in screen.
+The first Admin password setup is one-time. Create other users from **Team access** or allow read-only viewers to register
+from the sign-in screen. Live member changes require an active
+`X-Business-ID` and the appropriate business role permission.
 
 ## API Overview
 
-Interactive API documentation: <http://127.0.0.1:8001/docs>
+Interactive API documentation: <http://127.0.0.1:8002/docs>
 The full route summary is in [API_REFERENCE.md](docs/API_REFERENCE.md).
 
 - `GET /api/health` — real database `SELECT 1` health check
@@ -81,21 +82,26 @@ The full route summary is in [API_REFERENCE.md](docs/API_REFERENCE.md).
 - `GET /api/records/{resource}` and `GET /api/records/{resource}/{record_id}`
 - `POST /api/records/{resource}`, `PATCH /api/records/{resource}/{record_id}`,
   and Super Admin-only `DELETE /api/records/{resource}/{record_id}` for mutable shared ledger resources
-- `GET|POST /api/auth/users`, `GET|PATCH /api/auth/users/{user_id}` (Super Admin only; business-scoped membership management is not implemented)
+- `GET|POST /api/auth/users`, `GET|PATCH /api/auth/users/{user_id}` (business-scoped member management; role hierarchy enforced)
 - `GET /api/reports/vehicles.csv` — optional brand and created-date filters
 - `GET|POST|PATCH /api/suppliers`, `/api/customers`
 - `GET|POST /api/purchases`, `/api/sales`, `/api/inventory`, and `/api/payments`
-- `GET /api/reports/financial`, sale invoice PDF, and payment receipt PDF
+- `GET /api/reports/financial?date_from=YYYY-MM-DD&date_to=YYYY-MM-DD`,
+  sale invoice PDF, purchase document PDF, and payment receipt PDF
 - `GET /api/auth/businesses` — active memberships and effective role permissions
 
-Commerce routes require the Phase 4 schema, which is installed on the current
-local `autoledger_dev_clone` target only. The original `autoledger_db` remains
-unchanged. The application policy defines seven active roles; legacy users
-are not automatically reassigned. Commerce APIs now resolve active business
-memberships and filter data by the selected `X-Business-ID`. Business/member
-administration and tenant-aware database triggers are still incomplete.
-Do not use this application as a production shared multi-tenant deployment
-until those gaps and broader cross-business checks are complete. See
+Commerce routes require the Phase 4 commerce tables and Phase 7 membership
+schema. Those tables are present on the currently configured `autoledger_db`;
+the application does not apply migrations during startup. The application
+policy defines seven active roles; legacy users are not automatically
+reassigned. Commerce APIs resolve active business memberships and filter data
+by the selected `X-Business-ID`. Additive tenant migration `008_business_tenant_scope.sql`
+has been applied to the live database and validated in the isolated test
+database. Ambiguous legacy audit rows remain unscoped and are not assigned
+without evidence. Financial
+report date filters apply to transaction totals and gross profit; outstanding
+balances are current positions. Unknown opening-stock acquisition costs are
+not estimated. See
 [FINAL_PROJECT_AUDIT.md](docs/FINAL_PROJECT_AUDIT.md) and
 [ROLE_AND_TENANCY_IMPLEMENTATION_STATUS.md](docs/ROLE_AND_TENANCY_IMPLEMENTATION_STATUS.md).
 The current role permission matrix is in
@@ -151,7 +157,7 @@ Current results and coverage are in
    the new one atomically, with a partial unique index preventing two active
    owners.
 5. Open Reports, filter and download the fleet CSV. Open a vehicle and download
-   its history PDF, then show the Super Admin-only audit trail and SQL query examples.
+   its history PDF, then open the audit trail if your business role grants audit access.
 
 ## Safety Notes
 

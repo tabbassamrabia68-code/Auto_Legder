@@ -298,6 +298,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .transaction-line label { display: grid; gap: 6px; color: var(--muted); font-size: 10px; font-weight: 700; }
 .transaction-line input, .transaction-line select { min-width: 0; min-height: 38px; padding: 7px 9px; border: 1px solid var(--line); color: var(--ink); background: var(--surface); font-size: 11px; }
 .transaction-line .remove-line { margin-bottom: 4px; }
+.purchase-existing-line,
+.purchase-new-vehicle { min-width: 0; }
+.purchase-new-vehicle { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.purchase-new-vehicle.hidden { display: none; }
 .item-add { justify-self: start; }
 .transaction-payment { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 13px; border: 1px solid var(--line); }
 .transaction-payment h3 { grid-column: 1 / -1; margin: 0; font-size: 11px; }
@@ -432,6 +436,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 	.form-grid { grid-template-columns: 1fr; }
 	.form-grid .span-two { grid-column: auto; }
 	.transaction-line { grid-template-columns: 1fr; }
+	.purchase-new-vehicle { grid-template-columns: 1fr; }
 	.transaction-line .remove-line { justify-self: end; }
 	.transaction-payment { grid-template-columns: 1fr; }
 	.transaction-payment h3 { grid-column: auto; }
@@ -443,4 +448,110 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 }
 @media (prefers-reduced-motion: reduce) {
 	*, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
+
+
+/* AutoLedger AI assistant */
+.sr-only {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+.assistant-launcher {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 90;
+  width: 58px;
+  height: 58px;
+  border: 1px solid var(--border-strong, #42506a);
+  border-radius: 50%;
+  color: #fff;
+  background: var(--accent, #536dfe);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, .32);
+  font-weight: 800;
+  cursor: pointer;
+}
+.assistant-panel {
+  position: fixed;
+  right: 24px;
+  bottom: 94px;
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  width: min(390px, calc(100vw - 32px));
+  height: min(560px, calc(100vh - 130px));
+  overflow: hidden;
+  border: 1px solid var(--border, #344055);
+  border-radius: 18px;
+  background: var(--surface, #111827);
+  color: var(--text, #f3f4f6);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, .42);
+}
+.assistant-panel.hidden { display: none; }
+.assistant-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--border, #344055);
+}
+.assistant-header h2 { margin: 2px 0 0; font-size: 17px; }
+.assistant-header .eyebrow { margin: 0; }
+.assistant-messages {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  padding: 16px;
+}
+.assistant-message {
+  max-width: 90%;
+  padding: 11px 13px;
+  border: 1px solid var(--border, #344055);
+  border-radius: 13px;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.assistant-bot { align-self: flex-start; background: var(--surface-raised, #1c2638); }
+.assistant-user { align-self: flex-end; background: var(--accent-soft, #25345a); }
+.assistant-pending { opacity: .72; }
+.assistant-error { border-color: #a94b55; }
+.assistant-form {
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  padding: 12px;
+  border-top: 1px solid var(--border, #344055);
+}
+.assistant-form textarea {
+  flex: 1;
+  min-width: 0;
+  resize: vertical;
+  max-height: 110px;
+  padding: 10px 11px;
+  border: 1px solid var(--border, #344055);
+  border-radius: 10px;
+  color: inherit;
+  background: var(--surface-raised, #1c2638);
+  font: inherit;
+}
+.assistant-footnote {
+  margin: 0;
+  padding: 0 13px 11px;
+  color: var(--muted, #9ca3af);
+  font-size: 10px;
+}
+@media (max-width: 600px) {
+  .assistant-launcher { right: 16px; bottom: 16px; }
+  .assistant-panel { right: 12px; bottom: 84px; width: calc(100vw - 24px); }
 }

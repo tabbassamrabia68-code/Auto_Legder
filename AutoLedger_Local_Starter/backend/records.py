@@ -18,13 +18,10 @@ from backend.database import get_connection
 from backend.schemas import validate_record
 from backend.services import delete_ledger_record, get_ledger_record, insert_ledger_record, update_ledger_record
 from backend.security import (
-    authorize_platform_admin,
     authorize_permissions,
     get_business_context,
-    get_current_user,
     has_permission,
     require_business_permissions,
-    require_platform_admin,
 )
 
 router = APIRouter(prefix="/api", tags=["Ledger and reports"])
@@ -40,11 +37,22 @@ RESOURCE_READ_PERMISSIONS = {
     "audit": "audit.read",
 }
 
+RESOURCE_WRITE_PERMISSIONS = {
+    "owners": "owners.manage",
+    "services": "history.manage",
+    "repairs": "history.manage",
+    "mileage": "history.manage",
+    "inspections": "verification.manage",
+    "documents": "history.manage",
+    "verification": "verification.manage",
+}
+
 RESOURCE_QUERIES = {
     "owners": {
         "select": "SELECT o.owner_id, o.full_name, o.email, o.phone, o.created_at, COUNT(ow.ownership_id) FILTER (WHERE ow.ownership_status='ACTIVE') AS active_vehicles",
-        "from": "FROM owners o LEFT JOIN ownership_records ow ON ow.owner_id=o.owner_id",
+        "from": "FROM owners o LEFT JOIN ownership_records ow ON ow.owner_id=o.owner_id AND ow.business_id=o.business_id",
         "group": "GROUP BY o.owner_id",
+        "scope": "o.business_id = %s",
         "search": ["o.full_name", "o.email", "o.phone"],
         "sort": {"owner_id": "o.owner_id", "name": "o.full_name", "created_at": "o.created_at"},
         "order": "o.full_name",
@@ -52,6 +60,7 @@ RESOURCE_QUERIES = {
     "ownership": {
         "select": "SELECT ow.ownership_id, ow.vehicle_id, ow.owner_id, ow.start_date, ow.end_date, ow.ownership_status, o.full_name AS owner_name, v.registration_no, v.brand, v.model",
         "from": "FROM ownership_records ow JOIN owners o USING(owner_id) JOIN vehicles v USING(vehicle_id)",
+        "scope": "ow.business_id = %s",
         "search": ["o.full_name", "v.registration_no", "v.vin"],
         "sort": {"start_date": "ow.start_date", "status": "ow.ownership_status", "name": "o.full_name"},
         "order": "ow.start_date DESC",
@@ -59,6 +68,7 @@ RESOURCE_QUERIES = {
     "services": {
         "select": "SELECT sr.service_id AS record_id, sr.vehicle_id, v.registration_no, v.brand, v.model, sr.service_date AS event_date, sr.service_type AS category, sr.mileage, sr.workshop_name, sr.cost, sr.notes",
         "from": "FROM service_records sr JOIN vehicles v USING(vehicle_id)",
+        "scope": "sr.business_id = %s",
         "search": ["v.registration_no", "v.brand", "sr.service_type", "sr.workshop_name"],
         "sort": {"date": "sr.service_date", "cost": "sr.cost", "brand": "v.brand"},
         "order": "sr.service_date DESC",
@@ -66,6 +76,7 @@ RESOURCE_QUERIES = {
     "repairs": {
         "select": "SELECT rr.repair_id AS record_id, rr.vehicle_id, v.registration_no, v.brand, v.model, rr.repair_date AS event_date, rr.repair_type AS category, rr.cost, rr.workshop_name, rr.description",
         "from": "FROM repair_records rr JOIN vehicles v USING(vehicle_id)",
+        "scope": "rr.business_id = %s",
         "search": ["v.registration_no", "v.brand", "rr.repair_type", "rr.workshop_name"],
         "sort": {"date": "rr.repair_date", "cost": "rr.cost", "brand": "v.brand"},
         "order": "rr.repair_date DESC",
@@ -73,6 +84,7 @@ RESOURCE_QUERIES = {
     "mileage": {
         "select": "SELECT mr.mileage_id AS record_id, mr.vehicle_id, v.registration_no, v.brand, mr.recorded_date AS event_date, mr.mileage, mr.source",
         "from": "FROM mileage_records mr JOIN vehicles v USING(vehicle_id)",
+        "scope": "mr.business_id = %s",
         "search": ["v.registration_no", "v.brand", "mr.source"],
         "sort": {"date": "mr.recorded_date", "mileage": "mr.mileage", "brand": "v.brand"},
         "order": "mr.recorded_date DESC",
@@ -80,6 +92,7 @@ RESOURCE_QUERIES = {
     "inspections": {
         "select": "SELECT i.inspection_id AS record_id, i.vehicle_id, v.registration_no, i.inspection_date AS event_date, i.result, i.remarks, u.full_name AS inspector",
         "from": "FROM inspections i JOIN vehicles v USING(vehicle_id) JOIN users u ON u.user_id=i.inspector_id",
+        "scope": "i.business_id = %s",
         "search": ["v.registration_no", "i.result", "u.full_name"],
         "sort": {"date": "i.inspection_date", "result": "i.result", "vehicle": "v.registration_no"},
         "order": "i.inspection_date DESC",
@@ -87,6 +100,7 @@ RESOURCE_QUERIES = {
     "documents": {
         "select": "SELECT d.document_id AS record_id, d.vehicle_id, v.registration_no, d.document_type, d.document_number, d.issue_date, d.expiry_date, CASE WHEN d.status <> 'CANCELLED' AND d.expiry_date < CURRENT_DATE THEN 'EXPIRED' ELSE d.status END AS status, d.expiry_date-CURRENT_DATE AS days_until_expiry",
         "from": "FROM documents d JOIN vehicles v USING(vehicle_id)",
+        "scope": "d.business_id = %s",
         "search": ["v.registration_no", "d.document_type", "d.document_number", "d.status"],
         "sort": {"expiry": "d.expiry_date", "type": "d.document_type", "status": "d.status"},
         "order": "d.expiry_date NULLS LAST",
@@ -94,6 +108,7 @@ RESOURCE_QUERIES = {
     "verification": {
         "select": "SELECT vr.verification_id AS record_id, vr.vehicle_id, v.registration_no, vr.verification_date AS event_date, vr.result, vr.remarks, u.full_name AS verified_by",
         "from": "FROM verification_records vr JOIN vehicles v USING(vehicle_id) JOIN users u ON u.user_id=vr.verified_by",
+        "scope": "vr.business_id = %s",
         "search": ["v.registration_no", "vr.result", "u.full_name"],
         "sort": {"date": "vr.verification_date", "result": "vr.result", "vehicle": "v.registration_no"},
         "order": "vr.verification_date DESC",
@@ -101,6 +116,7 @@ RESOURCE_QUERIES = {
     "audit": {
         "select": "SELECT al.audit_id, al.action, al.entity_name, al.entity_id, al.action_timestamp, al.details, u.full_name AS actor",
         "from": "FROM audit_logs al LEFT JOIN users u USING(user_id)",
+        "scope": "al.business_id = %s",
         "search": ["al.action", "al.entity_name", "al.details", "u.full_name"],
         "sort": {"date": "al.action_timestamp", "action": "al.action", "entity": "al.entity_name"},
         "order": "al.action_timestamp DESC",
@@ -135,40 +151,271 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
     conn = get_connection()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT COUNT(*) AS total FROM vehicles")
+            cur.execute(
+                "SELECT COUNT(*) AS total FROM vehicles WHERE business_id = %s",
+                (user["business_id"],),
+            )
             total_vehicles = cur.fetchone()["total"]
+            cur.execute(
+                """
+                SELECT COUNT(*) AS total
+                FROM vehicle_inventory
+                WHERE business_id = %s
+                  AND stock_status = 'AVAILABLE'
+                """,
+                (user["business_id"],),
+            )
+            available_inventory = cur.fetchone()["total"]
+            cur.execute(
+                """
+                SELECT COUNT(*) AS total
+                FROM vehicle_inventory
+                WHERE business_id = %s
+                  AND stock_status = 'RESERVED'
+                """,
+                (user["business_id"],),
+            )
+            reserved_inventory = cur.fetchone()["total"]
+            cur.execute(
+                """
+                SELECT COUNT(*) AS total
+                FROM vehicle_inventory
+                WHERE business_id = %s
+                  AND stock_status = 'SOLD'
+                """,
+                (user["business_id"],),
+            )
+            sold_inventory = cur.fetchone()["total"]
+            cur.execute(
+                """
+                SELECT COUNT(*) AS total
+                FROM vehicle_inventory
+                WHERE business_id = %s
+                  AND stock_status = 'UNDER_MAINTENANCE'
+                """,
+                (user["business_id"],),
+            )
+            under_maintenance_inventory = cur.fetchone()["total"]
+            commerce_totals = {"purchases": 0, "sales": 0, "payments": 0}
+            if has_permission(user, "purchases.read"):
+                cur.execute(
+                    "SELECT COUNT(*) AS total FROM purchases WHERE business_id = %s",
+                    (user["business_id"],),
+                )
+                commerce_totals["purchases"] = cur.fetchone()["total"]
+            if has_permission(user, "sales.read"):
+                cur.execute(
+                    "SELECT COUNT(*) AS total FROM sales WHERE business_id = %s",
+                    (user["business_id"],),
+                )
+                commerce_totals["sales"] = cur.fetchone()["total"]
+            if has_permission(user, "payments.read"):
+                cur.execute(
+                    "SELECT COUNT(*) AS total FROM payments WHERE business_id = %s",
+                    (user["business_id"],),
+                )
+                commerce_totals["payments"] = cur.fetchone()["total"]
             if has_permission(user, "owners.read"):
-                cur.execute("SELECT COUNT(DISTINCT owner_id) AS total FROM ownership_records WHERE ownership_status='ACTIVE'")
+                cur.execute(
+                    """
+                    SELECT COUNT(DISTINCT owner_id) AS total
+                    FROM ownership_records
+                    WHERE business_id = %s AND ownership_status = 'ACTIVE'
+                    """,
+                    (user["business_id"],),
+                )
                 active_owners = cur.fetchone()["total"]
             else:
                 active_owners = None
             if has_permission(user, "history.read"):
-                cur.execute("SELECT COUNT(*) AS total FROM vw_expiring_documents")
+                cur.execute(
+                    """
+                    SELECT COUNT(*) AS total
+                    FROM documents
+                    WHERE business_id = %s
+                      AND status <> 'CANCELLED'
+                      AND expiry_date BETWEEN CURRENT_DATE AND CURRENT_DATE + 30
+                    """,
+                    (user["business_id"],),
+                )
                 expiring_documents = cur.fetchone()["total"]
                 cur.execute(
                     """
                     WITH ordered AS (
-                        SELECT mileage, LAG(mileage) OVER (PARTITION BY vehicle_id ORDER BY recorded_date, mileage_id) AS previous
+                        SELECT mileage,
+                               LAG(mileage) OVER (
+                                   PARTITION BY vehicle_id ORDER BY recorded_date, mileage_id
+                               ) AS previous
                         FROM mileage_records
+                        WHERE business_id = %s
                     )
                     SELECT COUNT(*) AS total FROM ordered WHERE previous IS NOT NULL AND mileage < previous
-                    """
+                    """,
+                    (user["business_id"],),
                 )
                 mileage_anomalies = cur.fetchone()["total"]
             else:
                 expiring_documents = None
                 mileage_anomalies = None
             if has_permission(user, "financial.read"):
-                cur.execute("SELECT COALESCE(total_cost, 0) AS total FROM vw_monthly_costs WHERE month=DATE_TRUNC('month', CURRENT_DATE)::DATE")
+                cur.execute(
+                    """
+                    SELECT COALESCE(SUM(cost), 0) AS total
+                    FROM (
+                        SELECT cost
+                        FROM service_records
+                        WHERE business_id = %s
+                          AND service_date >= DATE_TRUNC('month', CURRENT_DATE)::DATE
+                          AND service_date < (DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month')::DATE
+                        UNION ALL
+                        SELECT cost
+                        FROM repair_records
+                        WHERE business_id = %s
+                          AND repair_date >= DATE_TRUNC('month', CURRENT_DATE)::DATE
+                          AND repair_date < (DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month')::DATE
+                    ) AS current_month_costs
+                    """,
+                    (user["business_id"], user["business_id"]),
+                )
                 current_cost = cur.fetchone()
-                cur.execute("SELECT month, service_cost, repair_cost, total_cost FROM vw_monthly_costs ORDER BY month DESC LIMIT 6")
+                cur.execute(
+                    """
+                    WITH monthly AS (
+                        SELECT DATE_TRUNC('month', service_date)::DATE AS month,
+                               SUM(COALESCE(cost, 0)) AS service_cost,
+                               0::NUMERIC AS repair_cost
+                        FROM service_records
+                        WHERE business_id = %s
+                          AND service_date >= DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '5 months'
+                        GROUP BY DATE_TRUNC('month', service_date)
+                        UNION ALL
+                        SELECT DATE_TRUNC('month', repair_date)::DATE AS month,
+                               0::NUMERIC AS service_cost,
+                               SUM(COALESCE(cost, 0)) AS repair_cost
+                        FROM repair_records
+                        WHERE business_id = %s
+                          AND repair_date >= DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '5 months'
+                        GROUP BY DATE_TRUNC('month', repair_date)
+                    )
+                    SELECT month, SUM(service_cost) AS service_cost,
+                           SUM(repair_cost) AS repair_cost,
+                           SUM(service_cost + repair_cost) AS total_cost
+                    FROM monthly
+                    GROUP BY month
+                    ORDER BY month
+                    """,
+                    (user["business_id"], user["business_id"]),
+                )
                 monthly_costs = cur.fetchall()
+                cur.execute(
+                    """
+                    WITH purchase_summary AS (
+                        SELECT COALESCE(SUM(total_amount) FILTER (
+                            WHERE purchase_status = 'RECEIVED'
+                        ), 0) AS received_purchases
+                        FROM purchases
+                        WHERE business_id = %s
+                    ),
+                    sale_summary AS (
+                        SELECT COALESCE(SUM(total_amount) FILTER (
+                            WHERE sale_status = 'COMPLETED'
+                        ), 0) AS completed_sales
+                        FROM sales
+                        WHERE business_id = %s
+                    ),
+                    payments_summary AS (
+                        SELECT
+                            COALESCE(SUM(CASE
+                                WHEN payment_status = 'COMPLETED' AND payment_kind = 'PAYMENT' THEN amount
+                                WHEN payment_status = 'COMPLETED' AND payment_kind = 'REFUND' THEN -amount
+                                ELSE 0
+                            END) FILTER (WHERE purchase_id IS NOT NULL), 0) AS supplier_payments,
+                            COALESCE(SUM(CASE
+                                WHEN payment_status = 'COMPLETED' AND payment_kind = 'PAYMENT' THEN amount
+                                WHEN payment_status = 'COMPLETED' AND payment_kind = 'REFUND' THEN -amount
+                                ELSE 0
+                            END) FILTER (WHERE sale_id IS NOT NULL), 0) AS customer_collections
+                        FROM payments
+                        WHERE business_id = %s
+                    ),
+                    purchase_balance AS (
+                        SELECT p.purchase_id,
+                               GREATEST(
+                                   COALESCE(p.total_amount, 0) -
+                                   COALESCE(SUM(CASE
+                                       WHEN pm.payment_status = 'COMPLETED' AND pm.payment_kind = 'PAYMENT' THEN pm.amount
+                                       WHEN pm.payment_status = 'COMPLETED' AND pm.payment_kind = 'REFUND' THEN -pm.amount
+                                       ELSE 0
+                                   END), 0),
+                                   0
+                               ) AS balance_due
+                        FROM purchases p
+                        LEFT JOIN payments pm
+                          ON pm.purchase_id = p.purchase_id
+                         AND pm.business_id = p.business_id
+                        WHERE p.business_id = %s
+                          AND p.purchase_status = 'RECEIVED'
+                        GROUP BY p.purchase_id
+                    ),
+                    sale_balance AS (
+                        SELECT s.sale_id,
+                               GREATEST(
+                                   COALESCE(s.total_amount, 0) -
+                                   COALESCE(SUM(CASE
+                                       WHEN pm.payment_status = 'COMPLETED' AND pm.payment_kind = 'PAYMENT' THEN pm.amount
+                                       WHEN pm.payment_status = 'COMPLETED' AND pm.payment_kind = 'REFUND' THEN -pm.amount
+                                       ELSE 0
+                                   END), 0),
+                                   0
+                               ) AS balance_due
+                        FROM sales s
+                        LEFT JOIN payments pm
+                          ON pm.sale_id = s.sale_id
+                         AND pm.business_id = s.business_id
+                        WHERE s.business_id = %s
+                          AND s.sale_status = 'COMPLETED'
+                        GROUP BY s.sale_id
+                    )
+                    SELECT
+                        p.received_purchases,
+                        s.completed_sales,
+                        pm.supplier_payments,
+                        pm.customer_collections,
+                        COALESCE((SELECT SUM(balance_due) FROM purchase_balance), 0) AS supplier_balance_due,
+                        COALESCE((SELECT SUM(balance_due) FROM sale_balance), 0) AS customer_balance_due
+                    FROM purchase_summary p
+                    CROSS JOIN sale_summary s
+                    CROSS JOIN payments_summary pm
+                    """,
+                    (
+                        user["business_id"],
+                        user["business_id"],
+                        user["business_id"],
+                        user["business_id"],
+                        user["business_id"],
+                    ),
+                )
+                commerce_financial = dict(cur.fetchone())
             else:
                 current_cost = None
                 monthly_costs = []
-            cur.execute("SELECT brand AS label, COUNT(*) AS value FROM vehicles GROUP BY brand ORDER BY value DESC, brand LIMIT 8")
+                commerce_financial = {
+                    "received_purchases": 0,
+                    "completed_sales": 0,
+                    "supplier_payments": 0,
+                    "customer_collections": 0,
+                    "supplier_balance_due": 0,
+                    "customer_balance_due": 0,
+                }
+            cur.execute(
+                "SELECT brand AS label, COUNT(*) AS value FROM vehicles WHERE business_id = %s GROUP BY brand ORDER BY value DESC, brand LIMIT 8",
+                (user["business_id"],),
+            )
             vehicles_by_brand = cur.fetchall()
-            cur.execute("SELECT COALESCE(fuel_type, 'Not recorded') AS label, COUNT(*) AS value FROM vehicles GROUP BY fuel_type ORDER BY value DESC")
+            cur.execute(
+                "SELECT COALESCE(fuel_type, 'Not recorded') AS label, COUNT(*) AS value FROM vehicles WHERE business_id = %s GROUP BY fuel_type ORDER BY value DESC",
+                (user["business_id"],),
+            )
             fuel_split = cur.fetchall()
             if has_permission(user, "audit.read"):
                 cur.execute(
@@ -176,11 +423,10 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
                     SELECT audit_id, action, entity_name, entity_id, action_timestamp, details
                     FROM audit_logs
                     WHERE business_id = %s
-                       OR (business_id IS NULL AND %s)
                     ORDER BY action_timestamp DESC
                     LIMIT 8
                     """,
-                    (user["business_id"], user["role_name"] == "Super Admin"),
+                    (user["business_id"],),
                 )
                 activity = cur.fetchall()
             else:
@@ -188,6 +434,19 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
         return {
             "kpis": {
                 "total_vehicles": total_vehicles,
+                "available_inventory": available_inventory,
+                "reserved_inventory": reserved_inventory,
+                "sold_inventory": sold_inventory,
+                "under_maintenance_inventory": under_maintenance_inventory,
+                "purchase_count": commerce_totals["purchases"],
+                "sale_count": commerce_totals["sales"],
+                "payment_count": commerce_totals["payments"],
+                "received_purchases": commerce_financial["received_purchases"],
+                "completed_sales": commerce_financial["completed_sales"],
+                "supplier_payments": commerce_financial["supplier_payments"],
+                "customer_collections": commerce_financial["customer_collections"],
+                "supplier_balance_due": commerce_financial["supplier_balance_due"],
+                "customer_balance_due": commerce_financial["customer_balance_due"],
                 "active_owners": active_owners,
                 "expiring_documents": expiring_documents,
                 "maintenance_cost_month": current_cost["total"] if current_cost else None,
@@ -222,10 +481,11 @@ def global_search(q: str = Query(min_length=1, max_length=100), user=Depends(get
                     SELECT 'vehicle' AS kind, vehicle_id AS id, registration_no AS title,
                            brand || ' ' || model AS subtitle
                     FROM vehicles
-                    WHERE vin ILIKE %s OR registration_no ILIKE %s OR brand ILIKE %s OR model ILIKE %s
+                    WHERE business_id = %s
+                      AND (vin ILIKE %s OR registration_no ILIKE %s OR brand ILIKE %s OR model ILIKE %s)
                     LIMIT 20
                     """,
-                    (term, term, term, term),
+                    (user["business_id"], term, term, term, term),
                 )
                 results.extend(cur.fetchall())
             if has_permission(user, "owners.read"):
@@ -234,11 +494,12 @@ def global_search(q: str = Query(min_length=1, max_length=100), user=Depends(get
                     SELECT 'owner' AS kind, MIN(owner_id) AS id, full_name AS title,
                            COALESCE(email, phone, '') AS subtitle
                     FROM owners
-                    WHERE full_name ILIKE %s OR email ILIKE %s
+                    WHERE business_id = %s
+                      AND (full_name ILIKE %s OR email ILIKE %s)
                     GROUP BY full_name, email, phone
                     LIMIT 20
                     """,
-                    (term, term),
+                    (user["business_id"], term, term),
                 )
                 results.extend(cur.fetchall())
             return {"results": results[:20]}
@@ -264,15 +525,8 @@ def list_records(
         raise HTTPException(status_code=404, detail="Unknown ledger section.")
     authorize_permissions(user, permission)
 
-    where_conditions: list[str] = []
-    params: list[object] = []
-    if resource == "audit":
-        where_conditions.append(
-            "(al.business_id = %s OR (al.business_id IS NULL AND %s))"
-        )
-        params.extend(
-            [user["business_id"], user["role_name"] == "Super Admin"]
-        )
+    where_conditions: list[str] = [spec["scope"]]
+    params: list[object] = [user["business_id"]]
     if q.strip():
         where_conditions.append(
             "(" + " OR ".join(f"{column} ILIKE %s" for column in spec["search"]) + ")"
@@ -315,24 +569,13 @@ def get_record(resource: str, record_id: int, user=Depends(get_business_context)
     conn = get_connection()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            if resource == "audit":
-                cur.execute(
-                    """
-                    SELECT *
-                    FROM audit_logs
-                    WHERE audit_id = %s
-                      AND (
-                          business_id = %s
-                          OR (business_id IS NULL AND %s)
-                      )
-                    """,
-                    (
-                        record_id,
-                        user["business_id"],
-                        user["role_name"] == "Super Admin",
-                    ),
-                )
-                record = cur.fetchone()
+            cur.execute(
+                f"SELECT {table_spec[1]} FROM {table_spec[0]} "
+                f"WHERE {table_spec[1]} = %s AND business_id = %s",
+                (record_id, user["business_id"]),
+            )
+            if cur.fetchone() is None:
+                record = None
             else:
                 record = get_ledger_record(conn, *table_spec, record_id)
         if record is None:
@@ -343,12 +586,12 @@ def get_record(resource: str, record_id: int, user=Depends(get_business_context)
 
 
 @router.post("/records/{resource}", status_code=201, tags=["Ledger records"])
-def create_record(resource: str, payload: dict, user=Depends(get_current_user)):
+def create_record(resource: str, payload: dict, user=Depends(get_business_context)):
     spec = WRITE_RESOURCES.get(resource)
     if spec is None:
         raise HTTPException(status_code=404, detail="This ledger section does not accept direct inserts.")
-    table_name, id_column, allowed_fields = spec
-    authorize_platform_admin(user)
+    table_name, id_column, _ = spec
+    authorize_permissions(user, RESOURCE_WRITE_PERMISSIONS[resource])
 
     try:
         values = validate_record(resource, payload)
@@ -358,10 +601,21 @@ def create_record(resource: str, payload: dict, user=Depends(get_current_user)):
         values["inspector_id"] = user["user_id"]
     elif resource == "verification":
         values["verified_by"] = user["user_id"]
+    if resource == "owners":
+        values["business_id"] = user["business_id"]
 
     conn = get_connection()
     try:
         with conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT set_config('app.business_id', %s, TRUE)", (str(user["business_id"]),))
+                if resource != "owners":
+                    cur.execute(
+                        "SELECT 1 FROM vehicles WHERE vehicle_id = %s AND business_id = %s",
+                        (values["vehicle_id"], user["business_id"]),
+                    )
+                    if cur.fetchone() is None:
+                        raise HTTPException(status_code=404, detail="Vehicle not found in the active business.")
             record_id = insert_ledger_record(conn, table_name, id_column, values, user["user_id"])
         return {"id": record_id, "resource": resource, "message": "Ledger record created."}
     except psycopg2.errors.UniqueViolation as exc:
@@ -377,13 +631,13 @@ def create_record(resource: str, payload: dict, user=Depends(get_current_user)):
 
 
 @router.patch("/records/{resource}/{record_id}", tags=["Ledger records"])
-def patch_record(resource: str, record_id: int, payload: dict, user=Depends(get_current_user)):
+def patch_record(resource: str, record_id: int, payload: dict, user=Depends(get_business_context)):
     spec = WRITE_RESOURCES.get(resource)
     table_spec = RECORD_TABLES.get(resource)
     if spec is None or table_spec is None:
         raise HTTPException(status_code=404, detail="This ledger section cannot be updated directly.")
     table_name, id_column = table_spec
-    authorize_platform_admin(user)
+    authorize_permissions(user, RESOURCE_WRITE_PERMISSIONS[resource])
     try:
         values = validate_record(resource, payload, partial=True)
     except ValueError as exc:
@@ -392,6 +646,15 @@ def patch_record(resource: str, record_id: int, payload: dict, user=Depends(get_
     conn = get_connection()
     try:
         with conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT set_config('app.business_id', %s, TRUE)", (str(user["business_id"]),))
+                cur.execute(
+                    f"SELECT {id_column} FROM {table_name} "
+                    f"WHERE {id_column} = %s AND business_id = %s FOR UPDATE",
+                    (record_id, user["business_id"]),
+                )
+                if cur.fetchone() is None:
+                    raise HTTPException(status_code=404, detail="Ledger record not found.")
             updated_id = update_ledger_record(conn, table_name, id_column, record_id, values, user["user_id"])
         if updated_id is None:
             raise HTTPException(status_code=404, detail="Ledger record not found.")
@@ -409,15 +672,25 @@ def patch_record(resource: str, record_id: int, payload: dict, user=Depends(get_
 
 
 @router.delete("/records/{resource}/{record_id}", status_code=204, tags=["Ledger records"])
-def delete_record(resource: str, record_id: int, user=Depends(require_platform_admin())):
+def delete_record(resource: str, record_id: int, user=Depends(get_business_context)):
     spec = WRITE_RESOURCES.get(resource)
     table_spec = RECORD_TABLES.get(resource)
     if spec is None or table_spec is None:
         raise HTTPException(status_code=409, detail="This ledger section is immutable; use the ownership transfer workflow where applicable.")
     table_name, id_column = table_spec
+    authorize_permissions(user, RESOURCE_WRITE_PERMISSIONS[resource])
     conn = get_connection()
     try:
         with conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT set_config('app.business_id', %s, TRUE)", (str(user["business_id"]),))
+                cur.execute(
+                    f"SELECT {id_column} FROM {table_name} "
+                    f"WHERE {id_column} = %s AND business_id = %s FOR UPDATE",
+                    (record_id, user["business_id"]),
+                )
+                if cur.fetchone() is None:
+                    raise HTTPException(status_code=404, detail="Ledger record not found.")
             deleted = delete_ledger_record(conn, table_name, id_column, record_id, user["user_id"])
         if deleted is None:
             raise HTTPException(status_code=404, detail="Ledger record not found.")
@@ -435,8 +708,8 @@ def export_vehicles_csv(
     date_to: date | None = None,
     user=Depends(require_business_permissions("vehicles.read")),
 ):
-    filters = []
-    params = []
+    filters = ["v.business_id = %s"]
+    params = [user["business_id"]]
     if brand:
         filters.append("s.brand ILIKE %s")
         params.append(brand)
@@ -480,7 +753,15 @@ def export_vehicle_history_pdf(
     conn = get_connection()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT * FROM vw_vehicle_summary WHERE vehicle_id=%s", (vehicle_id,))
+            cur.execute(
+                """
+                SELECT summary.*
+                FROM vw_vehicle_summary summary
+                JOIN vehicles vehicle USING (vehicle_id)
+                WHERE vehicle.vehicle_id = %s AND vehicle.business_id = %s
+                """,
+                (vehicle_id, user["business_id"]),
+            )
             vehicle = cur.fetchone()
             if vehicle is None:
                 raise HTTPException(status_code=404, detail="Vehicle not found.")
@@ -488,43 +769,43 @@ def export_vehicle_history_pdf(
             sections = [
                 (
                     "Ownership history",
-                    "SELECT o.full_name, ow.start_date, ow.end_date, ow.ownership_status FROM ownership_records ow JOIN owners o USING(owner_id) WHERE ow.vehicle_id=%s ORDER BY ow.start_date, ow.ownership_id",
+                    "SELECT o.full_name, ow.start_date, ow.end_date, ow.ownership_status FROM ownership_records ow JOIN owners o USING(owner_id) WHERE ow.vehicle_id=%s AND ow.business_id=%s ORDER BY ow.start_date, ow.ownership_id",
                     ["Owner", "Start date", "End date", "Status"],
                 ),
                 (
                     "Service history",
-                    "SELECT service_date, service_type, mileage, workshop_name, cost FROM service_records WHERE vehicle_id=%s ORDER BY service_date, service_id",
+                    "SELECT service_date, service_type, mileage, workshop_name, cost FROM service_records WHERE vehicle_id=%s AND business_id=%s ORDER BY service_date, service_id",
                     ["Date", "Service", "Mileage", "Workshop", "Cost (PKR)"],
                 ),
                 (
                     "Repair history",
-                    "SELECT repair_date, repair_type, description, workshop_name, cost FROM repair_records WHERE vehicle_id=%s ORDER BY repair_date, repair_id",
+                    "SELECT repair_date, repair_type, description, workshop_name, cost FROM repair_records WHERE vehicle_id=%s AND business_id=%s ORDER BY repair_date, repair_id",
                     ["Date", "Repair", "Description", "Workshop", "Cost (PKR)"],
                 ),
                 (
                     "Mileage history",
-                    "SELECT recorded_date, mileage, source FROM mileage_records WHERE vehicle_id=%s ORDER BY recorded_date, mileage_id",
+                    "SELECT recorded_date, mileage, source FROM mileage_records WHERE vehicle_id=%s AND business_id=%s ORDER BY recorded_date, mileage_id",
                     ["Date", "Mileage", "Source"],
                 ),
                 (
                     "Inspections",
-                    "SELECT i.inspection_date, i.result, u.full_name AS inspector, i.remarks FROM inspections i JOIN users u ON u.user_id=i.inspector_id WHERE i.vehicle_id=%s ORDER BY i.inspection_date, i.inspection_id",
+                    "SELECT i.inspection_date, i.result, u.full_name AS inspector, i.remarks FROM inspections i JOIN users u ON u.user_id=i.inspector_id WHERE i.vehicle_id=%s AND i.business_id=%s ORDER BY i.inspection_date, i.inspection_id",
                     ["Date", "Result", "Inspector", "Remarks"],
                 ),
                 (
                     "Documents",
-                    "SELECT document_type, document_number, issue_date, expiry_date, CASE WHEN status <> 'CANCELLED' AND expiry_date < CURRENT_DATE THEN 'EXPIRED' ELSE status END AS status FROM documents WHERE vehicle_id=%s ORDER BY expiry_date NULLS LAST, document_id",
+                    "SELECT document_type, document_number, issue_date, expiry_date, CASE WHEN status <> 'CANCELLED' AND expiry_date < CURRENT_DATE THEN 'EXPIRED' ELSE status END AS status FROM documents WHERE vehicle_id=%s AND business_id=%s ORDER BY expiry_date NULLS LAST, document_id",
                     ["Document", "Reference", "Issued", "Expiry", "Status"],
                 ),
                 (
                     "Verification history",
-                    "SELECT vr.verification_date, vr.result, u.full_name AS verified_by, vr.remarks FROM verification_records vr JOIN users u ON u.user_id=vr.verified_by WHERE vr.vehicle_id=%s ORDER BY vr.verification_date, vr.verification_id",
+                    "SELECT vr.verification_date, vr.result, u.full_name AS verified_by, vr.remarks FROM verification_records vr JOIN users u ON u.user_id=vr.verified_by WHERE vr.vehicle_id=%s AND vr.business_id=%s ORDER BY vr.verification_date, vr.verification_id",
                     ["Date", "Result", "Verified by", "Remarks"],
                 ),
             ]
             section_rows = []
             for title, query, _ in sections:
-                cur.execute(query, (vehicle_id,))
+                cur.execute(query, (vehicle_id, user["business_id"]))
                 section_rows.append((title, cur.fetchall()))
     finally:
         conn.close()

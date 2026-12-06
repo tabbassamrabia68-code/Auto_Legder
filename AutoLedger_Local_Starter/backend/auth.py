@@ -15,6 +15,7 @@ from backend.security import (
     ROLE_PERMISSION_DEFAULTS,
     create_access_token,
     get_current_user,
+    require_business_permissions,
     resolve_permissions,
     require_permissions,
 )
@@ -62,6 +63,18 @@ class Registration(BaseModel):
     def require_strong_password(cls, value):
         if len(value) < 12:
             raise ValueError("Password must contain at least 12 characters.")
+        return value
+
+
+class BusinessCreate(BaseModel):
+    business_name: str = Field(min_length=1, max_length=160)
+
+    @field_validator("business_name")
+    @classmethod
+    def strip_business_name(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("business_name cannot be blank.")
         return value
 
 
@@ -115,6 +128,15 @@ class RolePermissionsUpdate(BaseModel):
 REFRESH_TOKEN_DAYS = 14
 REFRESH_COOKIE_NAME = "autoledger_refresh"
 REFRESH_COOKIE_SECURE = os.getenv("APP_ENV", "development").casefold() == "production"
+BUSINESS_ROLE_RANK = {
+    "Super Admin": 100,
+    "Admin": 80,
+    "Business Owner": 70,
+    "Manager": 60,
+    "Accountant": 40,
+    "Staff": 20,
+    "Viewer": 10,
+}
 
 
 def _new_refresh_token() -> tuple[str, str]:
@@ -366,6 +388,44 @@ def list_business_memberships(user=Depends(get_current_user)):
                 )
                 del business["role_id"]
             return {"businesses": businesses}
+    finally:
+        conn.close()
+
+
+@router.post("/businesses", status_code=status.HTTP_201_CREATED)
+def create_business(payload: BusinessCreate, admin=Depends(require_permissions("businesses.manage"))):
+    conn = get_connection()
+    try:
+        with conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT role_id FROM roles WHERE role_name = 'Business Owner'")
+                owner_role = cur.fetchone()
+                if owner_role is None:
+                    raise HTTPException(status_code=503, detail="Business Owner role is not installed.")
+                cur.execute("SELECT set_config('app.user_id', %s, TRUE)", (str(admin["user_id"]),))
+                cur.execute(
+                    """
+                    INSERT INTO businesses (business_name)
+                    VALUES (%s)
+                    RETURNING business_id, business_name, is_active, created_at
+                    """,
+                    (payload.business_name,),
+                )
+                business = dict(cur.fetchone())
+                cur.execute(
+                    """
+                    INSERT INTO business_memberships (user_id, business_id, role_id, is_active)
+                    VALUES (%s, %s, %s, TRUE)
+                    """,
+                    (admin["user_id"], business["business_id"], owner_role["role_id"]),
+                )
+                business["role_name"] = "Business Owner"
+                business["permissions"] = sorted(
+                    ROLE_PERMISSION_DEFAULTS["Business Owner"]
+                )
+        return {"business": business, "message": "Business created and your Business Owner access was added."}
+    except psycopg2.errors.UniqueViolation as exc:
+        raise HTTPException(status_code=409, detail="A business with that name could not be created.") from exc
     finally:
         conn.close()
 
@@ -636,17 +696,22 @@ def replace_role_permissions(
 
 
 @router.get("/users")
-def list_users(user=Depends(require_permissions("users.manage"))):
+def list_users(user=Depends(require_business_permissions("users.manage"))):
     conn = get_connection()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
                 """
-                SELECT u.user_id, u.full_name, u.email, u.phone, u.is_active,
-                       u.created_at, r.role_name
-                FROM users u JOIN roles r USING (role_id)
+                SELECT u.user_id, u.full_name, u.email, u.phone,
+                       (u.is_active AND bm.is_active) AS is_active,
+                       bm.created_at, member_role.role_name
+                FROM business_memberships bm
+                JOIN users u USING (user_id)
+                JOIN roles member_role ON member_role.role_id = bm.role_id
+                WHERE bm.business_id = %s
                 ORDER BY u.user_id
-                """
+                """,
+                (user["business_id"],),
             )
             return {"users": cur.fetchall()}
     finally:
@@ -654,9 +719,17 @@ def list_users(user=Depends(require_permissions("users.manage"))):
 
 
 @router.post("/users", status_code=status.HTTP_201_CREATED)
-def create_user(user_data: AdminUserCreate, admin=Depends(require_permissions("users.manage"))):
-    if user_data.role == "Super Admin" and admin["role_name"] != "Super Admin":
-        raise HTTPException(status_code=403, detail="Only a Super Admin may assign the Super Admin role.")
+def create_user(user_data: AdminUserCreate, admin=Depends(require_business_permissions("users.manage"))):
+    actor_rank = BUSINESS_ROLE_RANK.get(admin["role_name"], 0)
+    target_rank = BUSINESS_ROLE_RANK.get(user_data.role, actor_rank)
+    if user_data.role not in ACTIVE_BUSINESS_ROLES or (
+        target_rank > actor_rank
+        or (target_rank == actor_rank and admin["role_name"] != "Super Admin")
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="You may only assign an active business role below your own.",
+        )
     conn = get_connection()
     try:
         with conn:
@@ -664,18 +737,33 @@ def create_user(user_data: AdminUserCreate, admin=Depends(require_permissions("u
                 cur.execute("SELECT role_id FROM roles WHERE role_name=%s FOR UPDATE", (user_data.role,))
                 role = cur.fetchone()
                 if role is None:
-                    raise HTTPException(status_code=422, detail="Unknown account role.")
+                    raise HTTPException(status_code=422, detail="Unknown business role.")
+                cur.execute("SELECT role_id FROM roles WHERE role_name='Viewer'")
+                default_role = cur.fetchone()
+                if default_role is None:
+                    raise HTTPException(status_code=503, detail="Default account role is not installed.")
                 password_hash = hash_password(user_data.password)
                 cur.execute("SELECT set_config('app.user_id', %s, true)", (str(admin["user_id"]),))
+                cur.execute("SELECT set_config('app.business_id', %s, true)", (str(admin["business_id"]),))
                 cur.execute(
                     """
                     INSERT INTO users (role_id, full_name, email, password_hash)
                     VALUES (%s, %s, %s, %s)
                     RETURNING user_id, full_name, email
                     """,
-                    (role["role_id"], user_data.full_name, user_data.email.lower(), password_hash),
+                    (default_role["role_id"], user_data.full_name, user_data.email.lower(), password_hash),
                 )
-                return {"user": cur.fetchone(), "message": "User created."}
+                new_user = cur.fetchone()
+                cur.execute(
+                    """
+                    INSERT INTO business_memberships (user_id, business_id, role_id, is_active)
+                    VALUES (%s, %s, %s, TRUE)
+                    """,
+                    (new_user["user_id"], admin["business_id"], role["role_id"]),
+                )
+                new_user["role_name"] = user_data.role
+                new_user["is_active"] = True
+                return {"user": new_user, "message": "Business member created."}
     except psycopg2.errors.UniqueViolation as exc:
         raise HTTPException(status_code=409, detail="An account with that email already exists.") from exc
     finally:
@@ -683,90 +771,121 @@ def create_user(user_data: AdminUserCreate, admin=Depends(require_permissions("u
 
 
 @router.get("/users/{user_id}")
-def get_user(user_id: int, admin=Depends(require_permissions("users.manage"))):
+def get_user(user_id: int, admin=Depends(require_business_permissions("users.manage"))):
     conn = get_connection()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
-                "SELECT u.user_id, u.full_name, u.email, u.phone, u.is_active, u.created_at, r.role_name FROM users u JOIN roles r USING(role_id) WHERE u.user_id=%s",
-                (user_id,),
+                """
+                SELECT u.user_id, u.full_name, u.email, u.phone,
+                       (u.is_active AND bm.is_active) AS is_active,
+                       bm.created_at, member_role.role_name
+                FROM business_memberships bm
+                JOIN users u USING (user_id)
+                JOIN roles member_role ON member_role.role_id = bm.role_id
+                WHERE bm.user_id = %s AND bm.business_id = %s
+                """,
+                (user_id, admin["business_id"]),
             )
             user = cur.fetchone()
         if user is None:
-            raise HTTPException(status_code=404, detail="User not found.")
+            raise HTTPException(status_code=404, detail="Business member not found.")
         return {"user": user}
     finally:
         conn.close()
 
 
 @router.patch("/users/{user_id}")
-def update_user(user_id: int, user_data: AdminUserUpdate, admin=Depends(require_permissions("users.manage"))):
+def update_user(user_id: int, user_data: AdminUserUpdate, admin=Depends(require_business_permissions("users.manage"))):
     conn = get_connection()
     try:
         with conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT role_id FROM roles WHERE role_name='Admin' FOR UPDATE")
-                admin_role_id = cur.fetchone()["role_id"]
                 cur.execute(
-                    "SELECT u.user_id, u.role_id, u.is_active, r.role_name FROM users u JOIN roles r USING(role_id) WHERE u.user_id=%s FOR UPDATE OF u",
-                    (user_id,),
+                    "SELECT pg_advisory_xact_lock(731204, %s)",
+                    (admin["business_id"],),
+                )
+                cur.execute(
+                    """
+                    SELECT bm.user_id, bm.role_id, bm.is_active,
+                           u.full_name, u.email,
+                           u.is_active AS account_is_active, member_role.role_name
+                    FROM business_memberships bm
+                    JOIN users u USING (user_id)
+                    JOIN roles member_role ON member_role.role_id = bm.role_id
+                    WHERE bm.user_id = %s AND bm.business_id = %s
+                    FOR UPDATE OF bm
+                    """,
+                    (user_id, admin["business_id"]),
                 )
                 target = cur.fetchone()
                 if target is None:
-                    raise HTTPException(status_code=404, detail="User not found.")
+                    raise HTTPException(status_code=404, detail="Business member not found.")
+                actor_rank = BUSINESS_ROLE_RANK.get(admin["role_name"], 0)
+                current_rank = BUSINESS_ROLE_RANK.get(target["role_name"], 100)
                 if (
-                    (target["role_name"] == "Super Admin" or user_data.role == "Super Admin")
+                    admin["user_id"] != user_id
                     and admin["role_name"] != "Super Admin"
+                    and actor_rank <= current_rank
                 ):
-                    raise HTTPException(status_code=403, detail="Only a Super Admin may manage Super Admin accounts.")
+                    raise HTTPException(status_code=403, detail="You may only manage members with a lower role.")
+                if admin["user_id"] == user_id and user_data.is_active is False:
+                    raise HTTPException(status_code=409, detail="You cannot deactivate your own business membership.")
 
                 updated_role_id = target["role_id"]
                 updated_role_name = target["role_name"]
                 if user_data.role is not None:
+                    if user_data.role not in ACTIVE_BUSINESS_ROLES:
+                        raise HTTPException(status_code=422, detail="Choose an active business role.")
+                    assigned_rank = BUSINESS_ROLE_RANK.get(user_data.role, actor_rank)
+                    if (
+                        assigned_rank > actor_rank
+                        or (assigned_rank == actor_rank and admin["role_name"] != "Super Admin")
+                    ):
+                        raise HTTPException(status_code=403, detail="You may only assign an active business role below your own.")
                     cur.execute("SELECT role_id FROM roles WHERE role_name=%s", (user_data.role,))
                     role = cur.fetchone()
                     if role is None:
-                        raise HTTPException(status_code=422, detail="Unknown account role.")
+                        raise HTTPException(status_code=422, detail="Unknown business role.")
                     updated_role_id = role["role_id"]
                     updated_role_name = user_data.role
                 updated_is_active = user_data.is_active if user_data.is_active is not None else target["is_active"]
 
-                loses_admin_access = (
-                    target["role_id"] == admin_role_id
+                loses_final_owner_access = (
+                    target["role_name"] == "Business Owner"
                     and target["is_active"]
-                    and (updated_role_id != admin_role_id or not updated_is_active)
+                    and (updated_role_name != "Business Owner" or not updated_is_active)
                 )
-                if loses_admin_access:
-                    cur.execute(
-                        "SELECT COUNT(*) AS remaining FROM users WHERE role_id=%s AND is_active=TRUE AND user_id<>%s",
-                        (admin_role_id, user_id),
-                    )
-                    if cur.fetchone()["remaining"] == 0:
-                        raise HTTPException(status_code=409, detail="The final active administrator cannot be demoted or deactivated.")
-
-                if (
-                    target["role_name"] == "Super Admin"
-                    and target["is_active"]
-                    and (updated_role_name != "Super Admin" or not updated_is_active)
-                ):
+                if loses_final_owner_access:
                     cur.execute(
                         """
                         SELECT COUNT(*) AS remaining
-                        FROM users u JOIN roles r USING (role_id)
-                        WHERE r.role_name = 'Super Admin' AND u.is_active = TRUE AND u.user_id <> %s
+                        FROM business_memberships bm
+                        JOIN roles member_role ON member_role.role_id = bm.role_id
+                        WHERE bm.business_id = %s AND bm.is_active = TRUE
+                          AND member_role.role_name = 'Business Owner' AND bm.user_id <> %s
                         """,
-                        (user_id,),
+                        (admin["business_id"], user_id),
                     )
                     if cur.fetchone()["remaining"] == 0:
-                        raise HTTPException(status_code=409, detail="The final active Super Admin cannot be demoted or deactivated.")
+                        raise HTTPException(status_code=409, detail="The final active Business Owner cannot be demoted or deactivated.")
 
                 cur.execute("SELECT set_config('app.user_id', %s, true)", (str(admin["user_id"]),))
+                cur.execute("SELECT set_config('app.business_id', %s, true)", (str(admin["business_id"]),))
                 cur.execute(
-                    "UPDATE users SET role_id=%s, is_active=%s WHERE user_id=%s RETURNING user_id, full_name, email, is_active, created_at",
-                    (updated_role_id, updated_is_active, user_id),
+                    """
+                    UPDATE business_memberships
+                    SET role_id = %s, is_active = %s
+                    WHERE user_id = %s AND business_id = %s
+                    RETURNING user_id, role_id, is_active, created_at
+                    """,
+                    (updated_role_id, updated_is_active, user_id, admin["business_id"]),
                 )
                 updated = dict(cur.fetchone())
+                updated["full_name"] = target.get("full_name")
+                updated["email"] = target.get("email")
+                updated["is_active"] = updated["is_active"] and target["account_is_active"]
                 updated["role_name"] = updated_role_name
-        return {"user": updated, "message": "User access updated."}
+        return {"user": updated, "message": "Business member access updated."}
     finally:
         conn.close()

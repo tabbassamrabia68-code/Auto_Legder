@@ -35,8 +35,9 @@ LEGACY_ROLES = frozenset({
 ROLE_PERMISSION_DEFAULTS: dict[str, frozenset[str]] = {
     "Super Admin": frozenset({"*"}),
     "Admin": frozenset({
-        "vehicles.read", "owners.read",
+        "vehicles.read", "vehicles.manage", "owners.read", "owners.manage",
         "history.read", "verification.read",
+        "history.manage", "verification.manage", "users.manage", "audit.read",
         "customers.read", "customers.manage", "suppliers.read",
         "suppliers.manage", "inventory.read", "inventory.manage",
         "purchases.read", "purchases.manage", "sales.read", "sales.manage",
@@ -44,7 +45,9 @@ ROLE_PERMISSION_DEFAULTS: dict[str, frozenset[str]] = {
         "reports.operational", "reports.financial", "invoices.read",
     }),
     "Business Owner": frozenset({
-        "vehicles.read", "owners.read", "history.read", "verification.read",
+        "vehicles.read", "vehicles.manage", "owners.read", "owners.manage",
+        "history.read", "history.manage", "verification.read", "verification.manage",
+        "users.manage", "audit.read",
         "customers.read", "customers.manage",
         "suppliers.read", "suppliers.manage", "inventory.read", "inventory.manage",
         "purchases.read", "purchases.manage", "sales.read", "sales.manage",
@@ -52,7 +55,8 @@ ROLE_PERMISSION_DEFAULTS: dict[str, frozenset[str]] = {
         "reports.operational", "reports.financial", "invoices.read",
     }),
     "Manager": frozenset({
-        "vehicles.read", "owners.read", "history.read", "verification.read",
+        "vehicles.read", "vehicles.manage", "owners.read", "owners.manage",
+        "history.read", "history.manage", "verification.read", "verification.manage",
         "customers.read", "customers.manage", "suppliers.read",
         "suppliers.manage", "inventory.read", "inventory.manage", "purchases.read",
         "purchases.manage", "sales.read", "sales.manage", "payments.read",

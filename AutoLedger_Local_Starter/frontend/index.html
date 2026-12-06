@@ -64,6 +64,10 @@
         <a href="#payments" class="nav-link commerce-nav" data-page="payments"><svg><use href="#i-check"></use></svg><span>Payments</span></a>
         <p class="nav-caption nav-caption-spaced">VEHICLE HISTORY</p>
         <a href="#owners" class="nav-link" data-page="owners"><svg><use href="#i-users"></use></svg><span>Owners</span></a>
+        <a href="#ownership" class="nav-link" data-page="ownership"><svg><use href="#i-users"></use></svg><span>Ownership history</span></a>
+        <a href="#services" class="nav-link" data-page="services"><svg><use href="#i-wrench"></use></svg><span>Service records</span></a>
+        <a href="#repairs" class="nav-link" data-page="repairs"><svg><use href="#i-wrench"></use></svg><span>Repair records</span></a>
+        <a href="#mileage" class="nav-link" data-page="mileage"><svg><use href="#i-chart"></use></svg><span>Mileage records</span></a>
         <a href="#documents" class="nav-link" data-page="documents"><svg><use href="#i-file"></use></svg><span>Documents</span><b class="nav-alert" id="expiry-nav-count"></b></a>
         <a href="#inspections" class="nav-link" data-page="inspections"><svg><use href="#i-check"></use></svg><span>Inspections</span></a>
         <a href="#verification" class="nav-link" data-page="verification"><svg><use href="#i-shield"></use></svg><span>Verification</span></a>
@@ -88,6 +92,7 @@
           <label id="business-switcher" class="business-switcher hidden">Business
             <select id="business-selector" aria-label="Active business"></select>
           </label>
+          <button id="new-business-button" class="button button-quiet button-small hidden" type="button" data-action="new-business">New business</button>
           <label class="global-search"><svg><use href="#i-search"></use></svg><input id="global-search-input" type="search" placeholder="Search VIN, registration, owner..." autocomplete="off"><kbd>Ctrl K</kbd><div id="global-search-results" class="search-results hidden"></div></label>
           <button class="icon-button theme-toggle" data-action="theme" aria-label="Toggle color theme" title="Toggle theme"><svg id="theme-icon"><use href="#i-moon"></use></svg></button>
           <span class="header-divider"></span>
@@ -95,7 +100,7 @@
         </div>
       </header>
       <main id="page-content" class="page-content" tabindex="-1"></main>
-      <footer class="app-footer"><span>AutoLedger Ledger Suite <b>·</b> Local demo environment</span><span>All times shown in Pakistan Standard Time</span></footer>
+      <footer class="app-footer"><span>AutoLedger Ledger Suite <b>·</b> Live local workspace</span><span>All times shown in Pakistan Standard Time</span></footer>
     </section>
   </div>
 
@@ -135,6 +140,13 @@
     <div class="form-error hidden" id="user-form-error" role="alert"></div>
     <footer class="modal-actions"><button type="button" class="button button-quiet" data-action="close-user">Cancel</button><button type="submit" class="button button-primary" id="user-save">Create account</button></footer>
   </form></dialog>
+  <dialog id="business-dialog" class="modal-dialog"><form id="business-form" class="modal-card">
+    <header class="modal-header"><div><p class="eyebrow">BUSINESS ADMINISTRATION</p><h2>Create business workspace</h2></div><button type="button" class="icon-button" data-action="close-business" aria-label="Close"><svg><use href="#i-close"></use></svg></button></header>
+    <p class="modal-copy">A new business workspace will be created with you as its Business Owner. Existing records will not be moved.</p>
+    <div class="form-grid"><label class="span-two">Business name <span>*</span><input name="business_name" required maxlength="160" autocomplete="organization"></label></div>
+    <div class="form-error hidden" id="business-form-error" role="alert"></div>
+    <footer class="modal-actions"><button type="button" class="button button-quiet" data-action="close-business">Cancel</button><button type="submit" class="button button-primary" id="business-save">Create workspace</button></footer>
+  </form></dialog>
   <dialog id="entity-dialog" class="modal-dialog"><form id="entity-form" class="modal-card">
     <header class="modal-header"><div><p class="eyebrow" id="entity-form-eyebrow">BUSINESS DIRECTORY</p><h2 id="entity-form-title">Add record</h2></div><button type="button" class="icon-button" data-action="close-entity" aria-label="Close"><svg><use href="#i-close"></use></svg></button></header>
     <div id="entity-fields" class="form-grid"></div>
@@ -148,7 +160,23 @@
     <div class="form-error hidden" id="commerce-form-error" role="alert"></div>
     <footer class="modal-actions"><button type="button" class="button button-quiet" data-action="close-commerce">Cancel</button><button type="submit" class="button button-primary" id="commerce-save">Submit</button></footer>
   </form></dialog>
+  <button id="assistant-launcher" class="assistant-launcher hidden" type="button" data-action="open-assistant" aria-label="Open AutoLedger AI assistant">AI</button>
+  <section id="assistant-panel" class="assistant-panel hidden" aria-label="AutoLedger AI assistant">
+    <header class="assistant-header">
+      <div><p class="eyebrow">AUTOLEDGER AI</p><h2>How can I help?</h2></div>
+      <button class="icon-button" type="button" data-action="close-assistant" aria-label="Close assistant">×</button>
+    </header>
+    <div id="assistant-messages" class="assistant-messages" aria-live="polite">
+      <div class="assistant-message assistant-bot">Assalam-o-alaikum! I can explain AutoLedger and summarize the business data your role is allowed to see. I cannot change records.</div>
+    </div>
+    <form id="assistant-form" class="assistant-form">
+      <label class="sr-only" for="assistant-input">Ask AutoLedger Assistant</label>
+      <textarea id="assistant-input" name="message" rows="2" maxlength="2000" placeholder="Ask about inventory, purchases, sales..." required></textarea>
+      <button class="button button-primary" type="submit" id="assistant-send">Send</button>
+    </form>
+    <p class="assistant-footnote">Read-only assistant · Business permissions apply · AI answers may need verification</p>
+  </section>
   <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-  <script src="/static/app.js?v=20261109-1" defer></script>
+  <script src="/static/app.js?v=20261205-2" defer></script>
 </body>
 </html>

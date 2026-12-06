@@ -73,16 +73,36 @@ class PartnerStatusUpdate(CommerceModel):
     is_active: bool
 
 
+class NewPurchaseVehicleInput(CommerceModel):
+    vin: str = Field(min_length=1, max_length=17)
+    registration_no: str = Field(min_length=1, max_length=30)
+    brand: str = Field(min_length=1, max_length=50)
+    model: str = Field(min_length=1, max_length=50)
+    model_year: int = Field(ge=1980, le=2035)
+    color: str | None = Field(default=None, max_length=30)
+    fuel_type: str | None = Field(default=None, max_length=20)
+    transmission: str | None = Field(default=None, max_length=20)
+    engine_no: str | None = Field(default=None, max_length=50)
+
+
 class PurchaseItemInput(CommerceModel):
-    vehicle_id: int = Field(gt=0)
+    vehicle_id: int | None = Field(default=None, gt=0)
+    new_vehicle: NewPurchaseVehicleInput | None = None
     purchase_price: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
     condition_at_purchase: Literal[
         "UNKNOWN", "NEW", "EXCELLENT", "GOOD", "FAIR", "POOR", "DAMAGED"
     ] = "UNKNOWN"
 
+    @model_validator(mode="after")
+    def require_one_vehicle_source(self):
+        if (self.vehicle_id is None) == (self.new_vehicle is None):
+            raise ValueError("Provide either vehicle_id or new_vehicle, not both.")
+        return self
+
 
 class InitialPaymentInput(CommerceModel):
     amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    payment_date: date | None = None
     payment_method: Literal[
         "CASH", "BANK_TRANSFER", "CARD", "CHEQUE", "MOBILE_WALLET", "OTHER"
     ]
@@ -103,8 +123,13 @@ class PurchaseCreate(CommerceModel):
 
     @model_validator(mode="after")
     def ensure_unique_vehicles(self):
-        vehicle_ids = [item.vehicle_id for item in self.items]
-        if len(vehicle_ids) != len(set(vehicle_ids)):
+        sources = [
+            ("id", item.vehicle_id)
+            if item.vehicle_id is not None
+            else ("vin", item.new_vehicle.vin.strip().upper())
+            for item in self.items
+        ]
+        if len(sources) != len(set(sources)):
             raise ValueError("A vehicle may appear only once in a purchase.")
         return self
 
@@ -152,6 +177,7 @@ class PaymentCreate(CommerceModel):
         "CASH", "BANK_TRANSFER", "CARD", "CHEQUE", "MOBILE_WALLET", "OTHER"
     ]
     payment_status: Literal["COMPLETED", "PENDING", "FAILED"] = "COMPLETED"
+    payment_date: date | None = None
     external_reference: str | None = Field(default=None, max_length=120)
     idempotency_key: str = Field(min_length=1, max_length=120)
 

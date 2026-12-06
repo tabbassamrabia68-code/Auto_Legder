@@ -6,7 +6,7 @@
 - Python 3.10 or newer
 - PostgreSQL 18 for the documented current environment
 - Existing workspace PostgreSQL settings in the root `.env`
-- Existing application port `8001`
+- Existing application port `8002`
 
 The project is FastAPI-served HTML/CSS/JavaScript; a separate frontend
 development server is not required.
@@ -41,11 +41,11 @@ py -m venv .\AutoLedger_Local_Starter\.venv
 
 ```powershell
 Set-Location 'C:\Users\<you>\Desktop\Auto_legder'
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start.ps1 -Port 8001
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ..\start.ps1 -Port 8002
 ```
 
-Open `http://127.0.0.1:8001`. The health route is
-`http://127.0.0.1:8001/api/health`, API docs are at `/docs`, and OpenAPI is at
+Open `http://127.0.0.1:8002`. The health route is
+`http://127.0.0.1:8002/api/health`, API docs are at `/docs`, and OpenAPI is at
 `/openapi.json`.
 
 The start script does not reset or migrate the database. Do not run

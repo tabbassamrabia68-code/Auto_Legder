@@ -267,8 +267,8 @@ def test_unassigned_legacy_partners_are_visible_only_to_super_admin():
         assert manager_list.json()["suppliers"] == []
         assert manager_detail.status_code == 404
         assert super_admin_list.status_code == 200
-        assert super_admin_list.json()["suppliers"][0]["supplier_id"] == supplier_id
-        assert super_admin_detail.status_code == 200
+        assert super_admin_list.json()["suppliers"] == []
+        assert super_admin_detail.status_code == 404
     finally:
         connection = get_connection()
         try:
@@ -348,18 +348,20 @@ def commerce_schema():
         connection.close()
 
 
-def _create_vehicle(marker: str) -> int:
+def _create_vehicle(marker: str, business_id: int | None = None) -> int:
     connection = get_connection()
     try:
         with connection:
             with connection.cursor() as cursor:
+                target_business_id = business_id if business_id is not None else _test_business_id()
+                cursor.execute("SELECT set_config('app.business_id', %s, true)", (str(target_business_id),))
                 cursor.execute(
                     """
-                    INSERT INTO vehicles (vin, registration_no, brand, model, model_year)
-                    VALUES (%s, %s, 'Test', 'Commerce', 2026)
+                    INSERT INTO vehicles (business_id, vin, registration_no, brand, model, model_year)
+                    VALUES (%s, %s, %s, 'Test', 'Commerce', 2026)
                     RETURNING vehicle_id
                     """,
-                    (f"COMM{marker}"[:17], f"COMM-{marker}"),
+                    (target_business_id, f"COMM{marker}"[:17], f"COMM-{marker}"),
                 )
                 return cursor.fetchone()[0]
     finally:
@@ -393,6 +395,99 @@ def _onboard_vehicle(vehicle_id: int, marker: str) -> None:
         json={"source_note": f"Verified test source {marker}", "source_reference": marker},
     )
     assert response.status_code == 201, response.text
+
+
+def test_new_vehicle_purchase_sale_and_payment_workflow(commerce_schema):
+    marker = uuid.uuid4().hex[:12].upper()
+    supplier_id = _create_party("suppliers", "supplier_name", f"New Vehicle Supplier {marker}")
+    customer_id = _create_party("customers", "customer_name", f"New Vehicle Customer {marker}")
+    vin = f"NEW{marker}"[:17]
+    purchase = _request_as(
+        "Manager",
+        method="POST",
+        path="/api/purchases",
+        json={
+            "supplier_id": supplier_id,
+            "purchase_date": date.today().isoformat(),
+            "purchase_reference": f"NEW-PUR-{marker}",
+            "items": [{
+                "new_vehicle": {
+                    "vin": vin,
+                    "registration_no": f"NEW-{marker}",
+                    "brand": "Toyota",
+                    "model": "Corolla",
+                    "model_year": 2026,
+                    "fuel_type": "Petrol",
+                    "transmission": "Automatic",
+                },
+                "purchase_price": "3000000.00",
+                "condition_at_purchase": "NEW",
+            }],
+        },
+    )
+    assert purchase.status_code == 201, purchase.text
+    purchase_data = purchase.json()
+    vehicle_id = purchase_data["items"][0]["vehicle_id"]
+
+    sale = _request_as(
+        "Manager",
+        method="POST",
+        path="/api/sales",
+        json={
+            "customer_id": customer_id,
+            "sale_date": date.today().isoformat(),
+            "sale_reference": f"NEW-SAL-{marker}",
+            "items": [{
+                "vehicle_id": vehicle_id,
+                "selling_price": "3500000.00",
+                "discount_amount": "50000.00",
+                "tax_amount": "0",
+            }],
+        },
+    )
+    assert sale.status_code == 201, sale.text
+    sale_data = sale.json()
+    assert sale_data["total_amount"] == "3450000.00"
+
+    inventory = _request_as("Manager", path=f"/api/inventory/{vehicle_id}")
+    assert inventory.status_code == 200
+    assert inventory.json()["stock_status"] == "SOLD"
+
+    payment = _request_as(
+        "Accountant",
+        method="POST",
+        path="/api/payments",
+        json={
+            "sale_id": sale_data["sale_id"],
+            "amount": "3450000.00",
+            "payment_method": "BANK_TRANSFER",
+            "payment_status": "COMPLETED",
+            "payment_date": date.today().isoformat(),
+            "idempotency_key": f"e2e-sale-{marker}",
+        },
+    )
+    assert payment.status_code == 201, payment.text
+
+    persisted_sale = _request_as("Accountant", path=f"/api/sales/{sale_data['sale_id']}")
+    assert persisted_sale.status_code == 200
+    assert persisted_sale.json()["paid_amount"] == "3450000.00"
+    assert persisted_sale.json()["balance_due"] == "0.00"
+
+    purchase_pdf = _request_as(
+        "Business Owner",
+        path=f"/api/purchases/{purchase_data['purchase_id']}/document.pdf",
+    )
+    assert purchase_pdf.status_code == 200
+    assert purchase_pdf.headers["content-type"].startswith("application/pdf")
+    assert purchase_pdf.content.startswith(b"%PDF")
+
+    sale_pdf = _request_as(
+        "Business Owner",
+        path=f"/api/sales/{sale_data['sale_id']}/invoice.pdf",
+    )
+    assert sale_pdf.status_code == 200
+    assert sale_pdf.headers["content-type"].startswith("application/pdf")
+    assert sale_pdf.content.startswith(b"%PDF")
 
 
 def test_purchase_creation_calculates_total_inventory_and_payment(commerce_schema):
@@ -436,6 +531,48 @@ def test_purchase_creation_calculates_total_inventory_and_payment(commerce_schem
         connection.close()
 
 
+def test_purchase_reference_replay_is_idempotent(commerce_schema):
+    marker = uuid.uuid4().hex[:12].upper()
+    vehicle_id = _create_vehicle(marker)
+    supplier_id = _create_party("suppliers", "supplier_name", f"Idempotent Supplier {marker}")
+    payload = {
+        "supplier_id": supplier_id,
+        "purchase_date": date.today().isoformat(),
+        "purchase_reference": f"IDEMP-PUR-{marker}",
+        "items": [{"vehicle_id": vehicle_id, "purchase_price": "1250000.00"}],
+    }
+
+    created = _request_as("Manager", method="POST", path="/api/purchases", json=payload)
+    replayed = _request_as("Manager", method="POST", path="/api/purchases", json=payload)
+    assert created.status_code == 201, created.text
+    assert replayed.status_code == 200, replayed.text
+    assert replayed.json()["purchase_id"] == created.json()["purchase_id"]
+
+    conflicting_payload = {
+        **payload,
+        "items": [{"vehicle_id": vehicle_id, "purchase_price": "1300000.00"}],
+    }
+    conflict = _request_as(
+        "Manager",
+        method="POST",
+        path="/api/purchases",
+        json=conflicting_payload,
+    )
+    assert conflict.status_code == 409
+    assert "already exists with different details" in conflict.json()["detail"]
+
+    connection = get_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT COUNT(*) FROM purchases WHERE business_id = %s AND purchase_reference = %s",
+                (_test_business_id(), payload["purchase_reference"]),
+            )
+            assert cursor.fetchone()[0] == 1
+    finally:
+        connection.close()
+
+
 def test_sale_partial_full_payment_and_duplicate_sale_prevention(commerce_schema):
     marker = uuid.uuid4().hex[:12].upper()
     vehicle_id = _create_vehicle(marker)
@@ -455,6 +592,32 @@ def test_sale_partial_full_payment_and_duplicate_sale_prevention(commerce_schema
     assert sale["total_amount"] == "2000000.00"
     assert sale["paid_amount"] == "500000.00"
     assert sale["balance_due"] == "1500000.00"
+
+    replayed_sale = _request_as("Manager", method="POST", path="/api/sales", json=payload)
+    assert replayed_sale.status_code == 200, replayed_sale.text
+    assert replayed_sale.json()["sale_id"] == sale["sale_id"]
+
+    omitted_payment_conflict = _request_as(
+        "Manager",
+        method="POST",
+        path="/api/sales",
+        json={**payload, "initial_payment": None},
+    )
+    assert omitted_payment_conflict.status_code == 409
+
+    conflicting_payload = {
+        **payload,
+        "items": [{"vehicle_id": vehicle_id, "selling_price": "2100000.00"}],
+        "initial_payment": None,
+    }
+    sale_conflict = _request_as(
+        "Manager",
+        method="POST",
+        path="/api/sales",
+        json=conflicting_payload,
+    )
+    assert sale_conflict.status_code == 409
+    assert "already exists with different details" in sale_conflict.json()["detail"]
 
     inventory = _request_as("Admin", path=f"/api/inventory/{vehicle_id}")
     assert inventory.json()["stock_status"] == "SOLD"
@@ -498,6 +661,24 @@ def test_sale_partial_full_payment_and_duplicate_sale_prevention(commerce_schema
     assert report.json()["currency"] == "PKR"
     assert report.json()["tax_policy"] == "No tax"
     assert Decimal(report.json()["totals"]["customer_balance_due"]) >= Decimal("0.00")
+    excluded_report = _request_as(
+        "Admin",
+        path="/api/reports/financial",
+        params={"date_from": "2099-01-01", "date_to": "2099-12-31"},
+    )
+    assert excluded_report.status_code == 200, excluded_report.text
+    assert excluded_report.json()["reporting_period"] == {
+        "date_from": "2099-01-01",
+        "date_to": "2099-12-31",
+    }
+    assert Decimal(excluded_report.json()["totals"]["total_sales"]) == Decimal("0")
+    assert Decimal(excluded_report.json()["totals"]["total_purchases"]) == Decimal("0")
+    invalid_range = _request_as(
+        "Admin",
+        path="/api/reports/financial",
+        params={"date_from": "2099-12-31", "date_to": "2099-01-01"},
+    )
+    assert invalid_range.status_code == 422
 
     duplicate = _request_as(
         "Manager",
@@ -641,7 +822,7 @@ def test_cross_business_commerce_data_is_not_visible_or_mutable(commerce_schema)
         for row in audit_b.json()["items"]
     )
 
-    vehicle_id = _create_vehicle(marker)
+    vehicle_id = _create_vehicle(marker, business_b)
     supplier_id = supplier.json()["supplier_id"]
     customer_id = customer.json()["customer_id"]
     purchase = _request_as(

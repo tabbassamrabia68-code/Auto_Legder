@@ -9,3 +9,16 @@ __pycache__/
 .coverage
 htmlcov/
 *.zip
+# AutoLedger local secrets and test configuration
+AutoLedger_Local_Starter/.env.cloud-test
+
+# Local backups and temporary files
+*.backup*
+*.bak
+*.before-*
+
+# Local editor settings and audit exports
+.vscode/
+AutoLedger_Database_Audit.txt
+
+.env.cloud-test
