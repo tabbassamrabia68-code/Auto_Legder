@@ -47,6 +47,12 @@ configured_origins = [
 render_external_url = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
 if APP_ENV == "production" and not configured_origins and render_external_url:
     configured_origins = [render_external_url]
+vercel_urls = [
+    os.getenv("VERCEL_URL", "").strip(),
+    os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "").strip(),
+]
+if APP_ENV == "production" and not configured_origins:
+    configured_origins = [f"https://{host}" for host in vercel_urls if host]
 if APP_ENV == "production" and not configured_origins:
     raise RuntimeError("CORS_ALLOWED_ORIGINS or RENDER_EXTERNAL_URL must be configured for production.")
 allowed_origins = configured_origins or [
@@ -63,6 +69,12 @@ configured_hosts = [
 render_external_hostname = os.getenv("RENDER_EXTERNAL_HOSTNAME", "").strip()
 if APP_ENV == "production" and not configured_hosts and render_external_hostname:
     configured_hosts = [render_external_hostname]
+vercel_hosts = [
+    os.getenv("VERCEL_URL", "").strip(),
+    os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "").strip(),
+]
+if APP_ENV == "production" and not configured_hosts:
+    configured_hosts = [host for host in vercel_hosts if host]
 if APP_ENV == "production" and not configured_hosts:
     raise RuntimeError("TRUSTED_HOSTS or RENDER_EXTERNAL_HOSTNAME must be configured for production.")
 app.add_middleware(
