@@ -219,6 +219,16 @@ class InventoryStatusUpdate(CommerceModel):
     stock_status: Literal["AVAILABLE", "UNDER_MAINTENANCE"]
 
 
+class InventoryAskingPriceUpdate(CommerceModel):
+    asking_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+
+    @model_validator(mode="after")
+    def require_asking_price_field(self):
+        if "asking_price" not in self.model_fields_set:
+            raise ValueError("Provide asking_price; use null to clear the listed price.")
+        return self
+
+
 class SupplierResponse(BaseModel):
     supplier_id: int
     supplier_name: str
