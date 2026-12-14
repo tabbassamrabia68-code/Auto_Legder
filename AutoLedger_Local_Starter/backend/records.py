@@ -305,12 +305,29 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
                         (user["business_id"], user["business_id"], user["business_id"]),
                     )
                     maintenance_due = cur.fetchall()
-                    mileage_anomalies = len(maintenance_due)
                 else:
                     # Keep the core dashboard usable until the additive schedule migration is applied.
                     # Unknown schedules are not reported as zero overdue vehicles.
                     maintenance_due = []
-                    mileage_anomalies = None
+                cur.execute(
+                    """
+                    WITH ordered_mileage AS (
+                        SELECT mileage,
+                               LAG(mileage) OVER (
+                                   PARTITION BY vehicle_id
+                                   ORDER BY recorded_date, mileage_id
+                               ) AS previous_mileage
+                        FROM mileage_records
+                        WHERE business_id = %s
+                    )
+                    SELECT COUNT(*) AS total
+                    FROM ordered_mileage
+                    WHERE previous_mileage IS NOT NULL
+                      AND mileage < previous_mileage
+                    """,
+                    (user["business_id"],),
+                )
+                mileage_anomalies = cur.fetchone()["total"]
             else:
                 expiring_documents = None
                 mileage_anomalies = None
@@ -338,29 +355,40 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
                 current_cost = cur.fetchone()
                 cur.execute(
                     """
-                    WITH monthly AS (
+                    WITH months AS (
+                        SELECT generate_series(
+                            DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '5 months',
+                            DATE_TRUNC('month', CURRENT_DATE),
+                            INTERVAL '1 month'
+                        )::DATE AS month
+                    ),
+                    service_monthly AS (
                         SELECT DATE_TRUNC('month', service_date)::DATE AS month,
-                               SUM(COALESCE(cost, 0)) AS service_cost,
-                               0::NUMERIC AS repair_cost
+                               SUM(COALESCE(cost, 0)) AS service_cost
                         FROM service_records
                         WHERE business_id = %s
                           AND service_date >= DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '5 months'
-                        GROUP BY DATE_TRUNC('month', service_date)
-                        UNION ALL
+                          AND service_date < DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month'
+                        GROUP BY 1
+                    ),
+                    repair_monthly AS (
                         SELECT DATE_TRUNC('month', repair_date)::DATE AS month,
-                               0::NUMERIC AS service_cost,
                                SUM(COALESCE(cost, 0)) AS repair_cost
                         FROM repair_records
                         WHERE business_id = %s
                           AND repair_date >= DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '5 months'
-                        GROUP BY DATE_TRUNC('month', repair_date)
+                          AND repair_date < DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month'
+                        GROUP BY 1
                     )
-                    SELECT month, SUM(service_cost) AS service_cost,
-                           SUM(repair_cost) AS repair_cost,
-                           SUM(service_cost + repair_cost) AS total_cost
-                    FROM monthly
-                    GROUP BY month
-                    ORDER BY month
+                    SELECT months.month,
+                           COALESCE(service_monthly.service_cost, 0) AS service_cost,
+                           COALESCE(repair_monthly.repair_cost, 0) AS repair_cost,
+                           COALESCE(service_monthly.service_cost, 0) +
+                           COALESCE(repair_monthly.repair_cost, 0) AS total_cost
+                    FROM months
+                    LEFT JOIN service_monthly USING (month)
+                    LEFT JOIN repair_monthly USING (month)
+                    ORDER BY months.month
                     """,
                     (user["business_id"], user["business_id"]),
                 )
@@ -509,6 +537,7 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
                 "expiring_documents": expiring_documents,
                 "maintenance_cost_month": current_cost["total"] if current_cost else None,
                 "mileage_anomalies": mileage_anomalies,
+                "maintenance_due_count": len(maintenance_due) if maintenance_due is not None else None,
                 "maintenance_schedule_enabled": maintenance_schedule_enabled,
                 "maintenance_due": maintenance_due,
             },
