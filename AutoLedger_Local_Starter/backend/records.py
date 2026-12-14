@@ -66,7 +66,7 @@ RESOURCE_QUERIES = {
         "order": "ow.start_date DESC",
     },
     "services": {
-        "select": "SELECT sr.service_id AS record_id, sr.vehicle_id, v.registration_no, v.brand, v.model, sr.service_date AS event_date, sr.service_type AS category, sr.mileage, sr.workshop_name, sr.cost, sr.notes, sr.next_service_due_date, sr.next_service_due_mileage",
+        "select": "SELECT sr.service_id AS record_id, sr.vehicle_id, v.registration_no, v.brand, v.model, sr.service_date AS event_date, sr.service_type AS category, sr.mileage, sr.workshop_name, sr.cost, sr.notes, to_jsonb(sr)->>'next_service_due_date' AS next_service_due_date, to_jsonb(sr)->>'next_service_due_mileage' AS next_service_due_mileage",
         "from": "FROM service_records sr JOIN vehicles v USING(vehicle_id)",
         "scope": "sr.business_id = %s",
         "search": ["v.registration_no", "v.brand", "sr.service_type", "sr.workshop_name"],
@@ -241,60 +241,76 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
                 expiring_documents = cur.fetchone()["total"]
                 cur.execute(
                     """
-                    WITH latest_service AS (
-                        SELECT DISTINCT ON (sr.vehicle_id)
-                               sr.vehicle_id,
-                               sr.next_service_due_date,
-                               sr.next_service_due_mileage
-                        FROM service_records sr
-                        WHERE sr.business_id = %s
-                        ORDER BY sr.vehicle_id, sr.service_date DESC, sr.service_id DESC
-                    ),
-                    latest_mileage AS (
-                        SELECT DISTINCT ON (mr.vehicle_id)
-                               mr.vehicle_id,
-                               mr.mileage
-                        FROM mileage_records mr
-                        WHERE mr.business_id = %s
-                        ORDER BY mr.vehicle_id, mr.recorded_date DESC, mr.mileage_id DESC
-                    )
-                    SELECT v.vehicle_id, v.registration_no, v.brand, v.model, v.model_year,
-                           vi.stock_status, ls.next_service_due_date, ls.next_service_due_mileage,
-                           lm.mileage AS current_mileage,
-                           CASE
-                             WHEN ls.next_service_due_date IS NOT NULL
-                                  AND ls.next_service_due_date <= CURRENT_DATE
-                                  AND ls.next_service_due_mileage IS NOT NULL
-                                  AND lm.mileage >= ls.next_service_due_mileage
-                               THEN 'DATE_AND_MILEAGE'
-                             WHEN ls.next_service_due_date IS NOT NULL
-                                  AND ls.next_service_due_date <= CURRENT_DATE
-                               THEN 'DATE'
-                             ELSE 'MILEAGE'
-                           END AS due_reason
-                    FROM latest_service ls
-                    JOIN vehicles v
-                      ON v.vehicle_id = ls.vehicle_id
-                     AND v.business_id = %s
-                    LEFT JOIN latest_mileage lm ON lm.vehicle_id = ls.vehicle_id
-                    LEFT JOIN vehicle_inventory vi
-                      ON vi.vehicle_id = v.vehicle_id
-                     AND vi.business_id = v.business_id
-                    WHERE (ls.next_service_due_date IS NOT NULL
-                           AND ls.next_service_due_date <= CURRENT_DATE)
-                       OR (ls.next_service_due_mileage IS NOT NULL
-                           AND lm.mileage IS NOT NULL
-                           AND lm.mileage >= ls.next_service_due_mileage)
-                    ORDER BY
-                      CASE WHEN ls.next_service_due_date IS NOT NULL
-                                AND ls.next_service_due_date <= CURRENT_DATE THEN 0 ELSE 1 END,
-                      ls.next_service_due_date NULLS LAST,
-                      v.registration_no
-                    """,
-                    (user["business_id"], user["business_id"], user["business_id"]),
+                    SELECT COUNT(*) AS column_count
+                    FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'service_records'
+                      AND column_name IN ('next_service_due_date', 'next_service_due_mileage')
+                    """
                 )
-                maintenance_due = cur.fetchall()
-                mileage_anomalies = len(maintenance_due)
+                maintenance_schedule_enabled = cur.fetchone()["column_count"] == 2
+                if maintenance_schedule_enabled:
+                    cur.execute(
+                        """
+                        WITH latest_service AS (
+                            SELECT DISTINCT ON (sr.vehicle_id)
+                                   sr.vehicle_id,
+                                   sr.next_service_due_date,
+                                   sr.next_service_due_mileage
+                            FROM service_records sr
+                            WHERE sr.business_id = %s
+                            ORDER BY sr.vehicle_id, sr.service_date DESC, sr.service_id DESC
+                        ),
+                        latest_mileage AS (
+                            SELECT DISTINCT ON (mr.vehicle_id)
+                                   mr.vehicle_id,
+                                   mr.mileage
+                            FROM mileage_records mr
+                            WHERE mr.business_id = %s
+                            ORDER BY mr.vehicle_id, mr.recorded_date DESC, mr.mileage_id DESC
+                        )
+                        SELECT v.vehicle_id, v.registration_no, v.brand, v.model, v.model_year,
+                               vi.stock_status, ls.next_service_due_date, ls.next_service_due_mileage,
+                               lm.mileage AS current_mileage,
+                               CASE
+                                 WHEN ls.next_service_due_date IS NOT NULL
+                                      AND ls.next_service_due_date <= CURRENT_DATE
+                                      AND ls.next_service_due_mileage IS NOT NULL
+                                      AND lm.mileage >= ls.next_service_due_mileage
+                                   THEN 'DATE_AND_MILEAGE'
+                                 WHEN ls.next_service_due_date IS NOT NULL
+                                      AND ls.next_service_due_date <= CURRENT_DATE
+                                   THEN 'DATE'
+                                 ELSE 'MILEAGE'
+                               END AS due_reason
+                        FROM latest_service ls
+                        JOIN vehicles v
+                          ON v.vehicle_id = ls.vehicle_id
+                         AND v.business_id = %s
+                        LEFT JOIN latest_mileage lm ON lm.vehicle_id = ls.vehicle_id
+                        LEFT JOIN vehicle_inventory vi
+                          ON vi.vehicle_id = v.vehicle_id
+                         AND vi.business_id = v.business_id
+                        WHERE (ls.next_service_due_date IS NOT NULL
+                               AND ls.next_service_due_date <= CURRENT_DATE)
+                           OR (ls.next_service_due_mileage IS NOT NULL
+                               AND lm.mileage IS NOT NULL
+                               AND lm.mileage >= ls.next_service_due_mileage)
+                        ORDER BY
+                          CASE WHEN ls.next_service_due_date IS NOT NULL
+                                    AND ls.next_service_due_date <= CURRENT_DATE THEN 0 ELSE 1 END,
+                          ls.next_service_due_date NULLS LAST,
+                          v.registration_no
+                        """,
+                        (user["business_id"], user["business_id"], user["business_id"]),
+                    )
+                    maintenance_due = cur.fetchall()
+                    mileage_anomalies = len(maintenance_due)
+                else:
+                    # Keep the core dashboard usable until the additive schedule migration is applied.
+                    # Unknown schedules are not reported as zero overdue vehicles.
+                    maintenance_due = []
+                    mileage_anomalies = None
             else:
                 expiring_documents = None
                 mileage_anomalies = None
@@ -493,6 +509,7 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
                 "expiring_documents": expiring_documents,
                 "maintenance_cost_month": current_cost["total"] if current_cost else None,
                 "mileage_anomalies": mileage_anomalies,
+                "maintenance_schedule_enabled": maintenance_schedule_enabled,
                 "maintenance_due": maintenance_due,
             },
             "charts": {
