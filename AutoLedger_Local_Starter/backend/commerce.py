@@ -1561,6 +1561,19 @@ def list_inventory(
                            ORDER BY p.received_at DESC NULLS LAST, p.purchase_id DESC, pi.purchase_item_id DESC
                            LIMIT 1
                        ) AS acquisition_cost,
+                       (
+                           SELECT si.selling_price
+                           FROM sale_items si
+                           JOIN sales s
+                             ON s.sale_id = si.sale_id
+                            AND s.business_id = si.business_id
+                           WHERE si.vehicle_id = v.vehicle_id
+                             AND si.sale_id = vi.sold_sale_id
+                             AND si.business_id = vi.business_id
+                             AND s.sale_status = 'COMPLETED'
+                           ORDER BY si.sale_item_id DESC
+                           LIMIT 1
+                       ) AS sold_price,
                        vi.reserved_for_sale_id, vi.sold_sale_id,
                        vi.source_note, vi.source_reference
                 FROM vehicles v
@@ -1768,7 +1781,20 @@ def _inventory_item(
                      AND p.purchase_status = 'RECEIVED'
                    ORDER BY p.received_at DESC NULLS LAST, p.purchase_id DESC, pi.purchase_item_id DESC
                    LIMIT 1
-               ) AS acquisition_cost
+               ) AS acquisition_cost,
+               (
+                   SELECT si.selling_price
+                   FROM sale_items si
+                   JOIN sales s
+                     ON s.sale_id = si.sale_id
+                    AND s.business_id = si.business_id
+                   WHERE si.vehicle_id = v.vehicle_id
+                     AND si.sale_id = vi.sold_sale_id
+                     AND si.business_id = vi.business_id
+                     AND s.sale_status = 'COMPLETED'
+                   ORDER BY si.sale_item_id DESC
+                   LIMIT 1
+               ) AS sold_price
         FROM vehicles v
         JOIN vehicle_inventory vi
           ON vi.vehicle_id = v.vehicle_id
