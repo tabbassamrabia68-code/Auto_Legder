@@ -477,8 +477,9 @@ async function renderDashboard(page) {
       ${kpi("Active owners", metrics.active_owners ?? "—", "current ownership links", "users")}
       ${kpi("Expiring documents", metrics.expiring_documents ?? "—", "due in the next 30 days", "file", metrics.expiring_documents ? "warning" : "")}
       ${hasPermission("financial.read") ? kpi("Maintenance this month", moneyValue(metrics.maintenance_cost_month), "service + repair spend", "wrench") : ""}
-      ${kpi("Mileage flags", metrics.mileage_anomalies ?? "—", "odometer drops detected", "shield", metrics.mileage_anomalies ? "warning" : "")}
+      ${kpi("Service Due", metrics.mileage_anomalies ?? "—", "overdue by recorded service date or mileage", "shield", metrics.mileage_anomalies ? "warning" : "")}
     </section>
+    ${Array.isArray(data.kpis.maintenance_due) && data.kpis.maintenance_due.length ? `<section class="panel"><header class="panel-heading"><div><h2>Vehicles due for service</h2><p>Based only on next-service dates or odometer limits recorded in service history.</p></div><a class="button button-quiet button-small" href="#services" data-go="services">Service records ${icon("arrow")}</a></header><div class="table-wrap"><table class="data-table"><thead><tr><th>Vehicle</th><th>Status</th><th>Current km</th><th>Due date</th><th>Due km</th><th>Reason</th></tr></thead><tbody>${data.kpis.maintenance_due.map(item => `<tr><td><span class="table-primary">${esc(item.registration_no)}</span><small>${esc(`${item.brand || ""} ${item.model || ""}`.trim())}</small></td><td>${statusBadge(item.stock_status || "UNTRACKED")}</td><td>${esc(item.current_mileage ?? "—")}</td><td>${esc(dateValue(item.next_service_due_date))}</td><td>${esc(item.next_service_due_mileage ?? "—")}</td><td>${esc(String(item.due_reason || "").replaceAll("_", " "))}</td></tr>`).join("")}</tbody></table></div></section>` : ""}
     <section class="dashboard-grid">
       <div class="dashboard-left">
         ${hasPermission("financial.read") ? `<article class="panel"><header class="panel-heading"><div><h2>Maintenance cost</h2><p>PKR · recent months</p></div><a class="button button-quiet button-small" href="#reports" data-go="reports">Full report ${icon("arrow")}</a></header><div class="panel-content">${chartBars(data.charts.monthly_costs)}</div></article>` : ""}
@@ -985,7 +986,7 @@ async function renderVehicles(page) {
 const columns = {
   owners: [["owner_id", "ID"], ["full_name", "Owner"], ["email", "Email"], ["phone", "Phone"], ["active_vehicles", "Active vehicles"], ["created_at", "Added"]],
   ownership: [["registration_no", "Vehicle"], ["owner_name", "Owner"], ["ownership_status", "Status"], ["start_date", "Start date"], ["end_date", "End date"]],
-  services: [["registration_no", "Vehicle"], ["event_date", "Date"], ["category", "Service"], ["mileage", "Odometer"], ["workshop_name", "Workshop"], ["cost", "Cost"]],
+  services: [["registration_no", "Vehicle"], ["event_date", "Date"], ["category", "Service"], ["mileage", "Odometer"], ["next_service_due_date", "Next due date"], ["next_service_due_mileage", "Next due km"], ["workshop_name", "Workshop"], ["cost", "Cost"]],
   repairs: [["registration_no", "Vehicle"], ["event_date", "Date"], ["category", "Repair"], ["workshop_name", "Workshop"], ["cost", "Cost"], ["description", "Details"]],
   mileage: [["registration_no", "Vehicle"], ["event_date", "Date"], ["mileage", "Odometer"], ["source", "Source"]],
   documents: [["registration_no", "Vehicle"], ["document_type", "Document"], ["document_number", "Reference"], ["issue_date", "Issued"], ["expiry_date", "Expiry"], ["status", "Status"]],
@@ -1008,7 +1009,7 @@ const recordPage = {
 
 const recordForms = {
   owners: { title: "Add owner", fields: [["full_name", "Full name", "text", true], ["email", "Email", "email", false], ["phone", "Phone", "tel", false]] },
-  services: { title: "Add service record", fields: [["vehicle_id", "Vehicle ID", "number", true], ["service_date", "Service date", "date", true], ["service_type", "Service type", "text", true], ["mileage", "Odometer km", "number", false], ["workshop_name", "Workshop", "text", false], ["cost", "Cost (PKR)", "number", false], ["notes", "Notes", "text", false]] },
+  services: { title: "Add service record", fields: [["vehicle_id", "Vehicle ID", "number", true], ["service_date", "Service date", "date", true], ["service_type", "Service type", "text", true], ["mileage", "Odometer km", "number", false], ["next_service_due_date", "Next service due date", "date", false], ["next_service_due_mileage", "Next service due mileage (km)", "number", false], ["workshop_name", "Workshop", "text", false], ["cost", "Cost (PKR)", "number", false], ["notes", "Notes", "text", false]] },
   repairs: { title: "Add repair record", fields: [["vehicle_id", "Vehicle ID", "number", true], ["repair_date", "Repair date", "date", true], ["repair_type", "Repair type", "text", true], ["workshop_name", "Workshop", "text", false], ["cost", "Cost (PKR)", "number", false], ["description", "Description", "text", false]] },
   mileage: { title: "Add odometer reading", fields: [["vehicle_id", "Vehicle ID", "number", true], ["recorded_date", "Reading date", "date", true], ["mileage", "Odometer km", "number", true], ["source", "Source", "select:OWNER,SERVICE,INSPECTION,DEALER,OTHER", true]] },
   documents: { title: "Add document", fields: [["vehicle_id", "Vehicle ID", "number", true], ["document_type", "Document type", "text", true], ["document_number", "Reference number", "text", false], ["issue_date", "Issue date", "date", false], ["expiry_date", "Expiry date", "date", false], ["status", "Status", "select:VALID,PENDING,EXPIRED,CANCELLED", true]] },
