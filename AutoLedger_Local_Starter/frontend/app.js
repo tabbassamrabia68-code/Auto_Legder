@@ -475,10 +475,11 @@ async function renderDashboard(page) {
       ${hasPermission("financial.read") ? kpi("Supplier due", moneyValue(metrics.supplier_balance_due), "outstanding supplier balances", "users") : ""}
       ${hasPermission("financial.read") ? kpi("Sales revenue", moneyValue(metrics.completed_sales), "completed sales value", "chart") : ""}
       ${hasPermission("financial.read") ? kpi("Purchase expense", moneyValue(metrics.received_purchases), "received purchase value", "file") : ""}
-      ${hasPermission("financial.read") ? kpi("Available stock value", moneyValue(metrics.available_asking_value), `${metrics.priced_available_inventory} priced · ${metrics.unpriced_available_inventory} unpriced`, "car") : ""}
+      ${hasPermission("financial.read") ? kpi("Available asking value", moneyValue(metrics.available_asking_value), `provisional prices · ${metrics.priced_available_inventory} priced · ${metrics.unpriced_available_inventory} unpriced`, "car") : ""}
       ${kpi("Active owners", metrics.active_owners ?? "—", "distinct owners with active records", "users")}
       ${kpi("Active ownership links", metrics.active_ownership_links ?? "—", "current vehicle-to-owner records", "users")}
       ${kpi("Expiring documents", metrics.expiring_documents ?? "—", "due in the next 30 days", "file", metrics.expiring_documents ? "warning" : "")}
+      ${kpi("Expired documents", metrics.expired_documents ?? "—", "past expiry date · action required", "file", metrics.expired_documents ? "warning" : "")}
       ${hasPermission("financial.read") ? kpi("Maintenance this month", moneyValue(metrics.maintenance_cost_month), "service + repair spend", "wrench") : ""}
       ${kpi("Mileage Anomalies", metrics.mileage_anomalies ?? "—", "odometer reading lower than previous record", "activity", metrics.mileage_anomalies ? "warning" : "")}
     </section>
