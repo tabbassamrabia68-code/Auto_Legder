@@ -319,6 +319,7 @@ class InventoryResponse(BaseModel):
     vehicle_condition: str
     asking_price: Decimal | None = None
     acquisition_cost: Decimal | None = None
+    sold_price: Decimal | None = None
     reserved_for_sale_id: int | None = None
     sold_sale_id: int | None = None
     source_note: str | None = None
