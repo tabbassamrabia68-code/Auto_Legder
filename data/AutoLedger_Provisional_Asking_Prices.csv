@@ -1,0 +1,39 @@
+vehicle_id,registration,vehicle,year,stock_status,asking_price_pkr,price_basis
+4,ABC-987,Hyundai Elantra,2023,AVAILABLE,5900000,Provisional estimate; verify variant mileage condition and documents
+132,DEMO-2026-002,Toyota Corolla,2022,AVAILABLE,6500000,Provisional estimate; verify variant mileage condition and documents
+55,FSD-415,Kia Sorento,2022,AVAILABLE,8500000,Provisional estimate; verify variant mileage condition and documents
+60,FSD-420,Kia Cerato,2021,AVAILABLE,4500000,Provisional estimate; verify variant mileage condition and documents
+65,FSD-425,Kia Stonic,2023,AVAILABLE,5500000,Provisional estimate; verify variant mileage condition and documents
+70,FSD-430,Kia Rio,2021,AVAILABLE,4000000,Provisional estimate; verify variant mileage condition and documents
+75,FSD-435,Kia Carnival,2022,AVAILABLE,14500000,Provisional estimate; verify variant mileage condition and documents
+43,ISB-403,Suzuki Swift,2021,AVAILABLE,3500000,Provisional estimate; verify variant mileage condition and documents
+48,ISB-408,Suzuki Cultus,2022,AVAILABLE,3000000,Provisional estimate; verify variant mileage condition and documents
+53,ISB-413,Suzuki Alto,2023,AVAILABLE,2750000,Provisional estimate; verify variant mileage condition and documents
+58,ISB-418,Suzuki Wagon R,2020,AVAILABLE,2600000,Provisional estimate; verify variant mileage condition and documents
+63,ISB-423,Suzuki Bolan,2020,AVAILABLE,1600000,Provisional estimate; verify variant mileage condition and documents
+68,ISB-428,Suzuki Jimny,2021,AVAILABLE,7500000,Provisional estimate; verify variant mileage condition and documents
+73,ISB-433,Suzuki Ciaz,2021,AVAILABLE,3500000,Provisional estimate; verify variant mileage condition and documents
+41,KHI-401,Toyota Corolla,2021,AVAILABLE,5700000,Provisional estimate; verify variant mileage condition and documents
+46,KHI-406,Toyota Yaris,2021,AVAILABLE,4700000,Provisional estimate; verify variant mileage condition and documents
+51,KHI-411,Toyota Fortuner,2020,AVAILABLE,14500000,Provisional estimate; verify variant mileage condition and documents
+56,KHI-416,Toyota Hilux,2021,AVAILABLE,11000000,Provisional estimate; verify variant mileage condition and documents
+61,KHI-421,Toyota Prius,2020,AVAILABLE,6500000,Provisional estimate; verify variant mileage condition and documents
+66,KHI-426,Toyota Camry,2021,AVAILABLE,11500000,Provisional estimate; verify variant mileage condition and documents
+71,KHI-431,Toyota RAV4,2022,AVAILABLE,12500000,Provisional estimate; verify variant mileage condition and documents
+2,LEB-456,Honda Civic,2021,AVAILABLE,8500000,Provisional estimate; verify variant mileage condition and documents
+5,LHR-321,Toyota Yaris,2022,AVAILABLE,4900000,Provisional estimate; verify variant mileage condition and documents
+42,LHR-402,Honda Civic,2022,AVAILABLE,9000000,Provisional estimate; verify variant mileage condition and documents
+47,LHR-407,Honda City,2020,AVAILABLE,3900000,Provisional estimate; verify variant mileage condition and documents
+52,LHR-412,Honda BR-V,2021,AVAILABLE,5200000,Provisional estimate; verify variant mileage condition and documents
+57,LHR-417,Honda HR-V,2022,AVAILABLE,7800000,Provisional estimate; verify variant mileage condition and documents
+62,LHR-422,Honda Accord,2021,AVAILABLE,8500000,Provisional estimate; verify variant mileage condition and documents
+67,LHR-427,Honda Vezel,2022,AVAILABLE,8500000,Provisional estimate; verify variant mileage condition and documents
+72,LHR-432,Honda Fit,2020,AVAILABLE,3800000,Provisional estimate; verify variant mileage condition and documents
+3,MUL-789,Suzuki Swift,2020,AVAILABLE,3200000,Provisional estimate; verify variant mileage condition and documents
+44,RWP-404,Hyundai Elantra,2022,AVAILABLE,5700000,Provisional estimate; verify variant mileage condition and documents
+49,RWP-409,Hyundai Tucson,2021,AVAILABLE,8000000,Provisional estimate; verify variant mileage condition and documents
+54,RWP-414,Hyundai Sonata,2021,AVAILABLE,8000000,Provisional estimate; verify variant mileage condition and documents
+59,RWP-419,Hyundai Santa Fe,2022,AVAILABLE,11000000,Provisional estimate; verify variant mileage condition and documents
+64,RWP-424,Hyundai Venue,2022,AVAILABLE,5200000,Provisional estimate; verify variant mileage condition and documents
+69,RWP-429,Hyundai Accent,2020,AVAILABLE,3200000,Provisional estimate; verify variant mileage condition and documents
+74,RWP-434,Hyundai Creta,2023,AVAILABLE,6000000,Provisional estimate; verify variant mileage condition and documents
