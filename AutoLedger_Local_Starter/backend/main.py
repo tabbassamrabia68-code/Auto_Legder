@@ -404,7 +404,7 @@ def vehicle_history(vehicle_id: int, user=Depends(require_business_permissions("
 
             cur.execute(
                 """
-                SELECT service_id, vehicle_id, service_date, service_type, mileage, workshop_name, notes, cost
+                SELECT service_id, vehicle_id, service_date, service_type, mileage, workshop_name, notes, cost, next_service_due_date, next_service_due_mileage
                 FROM service_records
                 WHERE vehicle_id = %s AND business_id = %s
                 ORDER BY service_date DESC
