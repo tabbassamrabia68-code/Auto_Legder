@@ -196,6 +196,18 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
                 (user["business_id"],),
             )
             under_maintenance_inventory = cur.fetchone()["total"]
+            cur.execute(
+                """
+                SELECT
+                    COUNT(*) FILTER (WHERE stock_status = 'AVAILABLE' AND asking_price IS NOT NULL) AS priced_available_inventory,
+                    COUNT(*) FILTER (WHERE stock_status = 'AVAILABLE' AND asking_price IS NULL) AS unpriced_available_inventory,
+                    COALESCE(SUM(asking_price) FILTER (WHERE stock_status = 'AVAILABLE'), 0) AS available_asking_value
+                FROM vehicle_inventory
+                WHERE business_id = %s
+                """,
+                (user["business_id"],),
+            )
+            inventory_value = dict(cur.fetchone())
             commerce_totals = {"purchases": 0, "sales": 0, "payments": 0}
             if has_permission(user, "purchases.read"):
                 cur.execute(
@@ -218,15 +230,20 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
             if has_permission(user, "owners.read"):
                 cur.execute(
                     """
-                    SELECT COUNT(DISTINCT owner_id) AS total
+                    SELECT
+                        COUNT(DISTINCT owner_id) AS active_owners,
+                        COUNT(*) AS active_ownership_links
                     FROM ownership_records
                     WHERE business_id = %s AND ownership_status = 'ACTIVE'
                     """,
                     (user["business_id"],),
                 )
-                active_owners = cur.fetchone()["total"]
+                ownership_totals = dict(cur.fetchone())
+                active_owners = ownership_totals["active_owners"]
+                active_ownership_links = ownership_totals["active_ownership_links"]
             else:
                 active_owners = None
+                active_ownership_links = None
             if has_permission(user, "history.read"):
                 cur.execute(
                     """
@@ -249,7 +266,28 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
                     """
                 )
                 maintenance_schedule_enabled = cur.fetchone()["column_count"] == 2
+                maintenance_schedule_coverage = 0
                 if maintenance_schedule_enabled:
+                    cur.execute(
+                        """
+                        WITH latest_service AS (
+                            SELECT DISTINCT ON (sr.vehicle_id)
+                                   sr.vehicle_id,
+                                   sr.next_service_due_date,
+                                   sr.next_service_due_mileage
+                            FROM service_records sr
+                            WHERE sr.business_id = %s
+                            ORDER BY sr.vehicle_id, sr.service_date DESC, sr.service_id DESC
+                        )
+                        SELECT COUNT(*) AS total
+                        FROM latest_service
+                        WHERE next_service_due_date IS NOT NULL
+                           OR next_service_due_mileage IS NOT NULL
+                        """,
+                        (user["business_id"],),
+                    )
+                    maintenance_schedule_coverage = cur.fetchone()["total"]
+                if maintenance_schedule_enabled and maintenance_schedule_coverage > 0:
                     cur.execute(
                         """
                         WITH latest_service AS (
@@ -306,9 +344,8 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
                     )
                     maintenance_due = cur.fetchall()
                 else:
-                    # Keep the core dashboard usable until the additive schedule migration is applied.
-                    # Unknown schedules are not reported as zero overdue vehicles.
-                    maintenance_due = []
+                    # Missing schedule data is unknown, not proof that no vehicle is overdue.
+                    maintenance_due = None
                 cur.execute(
                     """
                     WITH ordered_mileage AS (
@@ -332,6 +369,8 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
                 expiring_documents = None
                 mileage_anomalies = None
                 maintenance_due = None
+                maintenance_schedule_coverage = None
+                maintenance_schedule_enabled = False
             if has_permission(user, "financial.read"):
                 cur.execute(
                     """
@@ -524,6 +563,9 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
                 "reserved_inventory": reserved_inventory,
                 "sold_inventory": sold_inventory,
                 "under_maintenance_inventory": under_maintenance_inventory,
+                "priced_available_inventory": inventory_value["priced_available_inventory"],
+                "unpriced_available_inventory": inventory_value["unpriced_available_inventory"],
+                "available_asking_value": inventory_value["available_asking_value"],
                 "purchase_count": commerce_totals["purchases"],
                 "sale_count": commerce_totals["sales"],
                 "payment_count": commerce_totals["payments"],
@@ -534,11 +576,13 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
                 "supplier_balance_due": commerce_financial["supplier_balance_due"],
                 "customer_balance_due": commerce_financial["customer_balance_due"],
                 "active_owners": active_owners,
+                "active_ownership_links": active_ownership_links,
                 "expiring_documents": expiring_documents,
                 "maintenance_cost_month": current_cost["total"] if current_cost else None,
                 "mileage_anomalies": mileage_anomalies,
                 "maintenance_due_count": len(maintenance_due) if maintenance_due is not None else None,
                 "maintenance_schedule_enabled": maintenance_schedule_enabled,
+                "maintenance_schedule_coverage": maintenance_schedule_coverage,
                 "maintenance_due": maintenance_due,
             },
             "charts": {
