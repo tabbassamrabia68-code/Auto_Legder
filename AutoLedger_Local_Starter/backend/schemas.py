@@ -23,6 +23,20 @@ class ServiceCreate(RecordSchema):
     workshop_name: str | None = Field(default=None, max_length=120)
     notes: str | None = None
     cost: Decimal | None = Field(default=None, ge=0)
+    next_service_due_date: date | None = None
+    next_service_due_mileage: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def validate_next_service_schedule(self):
+        if self.next_service_due_date and self.next_service_due_date < self.service_date:
+            raise ValueError("next_service_due_date cannot precede service_date")
+        if (
+            self.next_service_due_mileage is not None
+            and self.mileage is not None
+            and self.next_service_due_mileage < self.mileage
+        ):
+            raise ValueError("next_service_due_mileage cannot be below the service odometer")
+        return self
 
 
 class RepairCreate(RecordSchema):
@@ -91,6 +105,8 @@ class ServicePatch(RecordPatch):
     workshop_name: str | None = Field(default=None, max_length=120)
     notes: str | None = None
     cost: Decimal | None = Field(default=None, ge=0)
+    next_service_due_date: date | None = None
+    next_service_due_mileage: int | None = Field(default=None, ge=0)
 
 
 class RepairPatch(RecordPatch):
