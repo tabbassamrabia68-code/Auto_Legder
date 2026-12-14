@@ -258,6 +258,17 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
                 expiring_documents = cur.fetchone()["total"]
                 cur.execute(
                     """
+                    SELECT COUNT(*) AS total
+                    FROM documents
+                    WHERE business_id = %s
+                      AND status <> 'CANCELLED'
+                      AND expiry_date < CURRENT_DATE
+                    """,
+                    (user["business_id"],),
+                )
+                expired_documents = cur.fetchone()["total"]
+                cur.execute(
+                    """
                     SELECT COUNT(*) AS column_count
                     FROM information_schema.columns
                     WHERE table_schema = 'public'
@@ -367,6 +378,7 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
                 mileage_anomalies = cur.fetchone()["total"]
             else:
                 expiring_documents = None
+                expired_documents = None
                 mileage_anomalies = None
                 maintenance_due = None
                 maintenance_schedule_coverage = None
@@ -578,6 +590,7 @@ def dashboard(user=Depends(require_business_permissions("vehicles.read"))):
                 "active_owners": active_owners,
                 "active_ownership_links": active_ownership_links,
                 "expiring_documents": expiring_documents,
+                "expired_documents": expired_documents,
                 "maintenance_cost_month": current_cost["total"] if current_cost else None,
                 "mileage_anomalies": mileage_anomalies,
                 "maintenance_due_count": len(maintenance_due) if maintenance_due is not None else None,
