@@ -653,7 +653,7 @@ async function renderCommercePage(page, kind) {
 function commerceTable(kind, rows, canManage, canReadFinance) {
   if (!rows.length) return `<div class="empty-state"><div>${icon(kind === "inventory" ? "car" : "file")}<b>No ${esc(kind)} records found</b><p>${state.commerceSearch ? "Try clearing or changing the search." : "There are no matching records from the database."}</p></div></div>`;
   if (kind === "inventory") {
-    return `<div class="table-wrap"><table class="data-table"><thead><tr><th>Vehicle</th><th>Condition</th><th>Stock status</th><th>Acquisition cost</th><th>Asking price</th>${canManage ? "<th>Action</th>" : ""}</tr></thead><tbody>${rows.map(row => `<tr><td><span class="table-primary">${esc(row.registration_no)} · ${esc(row.brand)} ${esc(row.model)}</span><span class="table-secondary">${esc(row.vin)} · ${esc(row.model_year)}</span></td><td>${esc(row.vehicle_condition)}</td><td>${statusBadge(row.stock_status)}</td><td>${row.acquisition_cost == null ? "—" : esc(moneyValue(row.acquisition_cost))}</td><td>${row.asking_price == null ? "—" : esc(moneyValue(row.asking_price))}</td>${canManage ? `<td>${row.stock_status === "UNTRACKED" ? `<button class="button button-quiet button-small" data-action="onboard-inventory" data-id="${row.vehicle_id}">Onboard with evidence</button>` : ["AVAILABLE", "UNDER_MAINTENANCE"].includes(row.stock_status) ? `<button class="button button-quiet button-small" data-action="toggle-inventory" data-id="${row.vehicle_id}" data-status="${row.stock_status}">${row.stock_status === "AVAILABLE" ? "Mark maintenance" : "Mark available"}</button>` : "—"}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
+    return `<div class="table-wrap"><table class="data-table"><thead><tr><th>Vehicle</th><th>Condition</th><th>Stock status</th><th>Acquisition cost</th><th>Asking price</th>${canManage ? "<th>Action</th>" : ""}</tr></thead><tbody>${rows.map(row => `<tr><td><span class="table-primary">${esc(row.registration_no)} · ${esc(row.brand)} ${esc(row.model)}</span><span class="table-secondary">${esc(row.vin)} · ${esc(row.model_year)}</span></td><td>${esc(row.vehicle_condition)}</td><td>${statusBadge(row.stock_status)}</td><td>${row.acquisition_cost == null ? "—" : esc(moneyValue(row.acquisition_cost))}</td><td>${row.asking_price == null ? "—" : esc(moneyValue(row.asking_price))}</td>${canManage ? `<td><div class="table-actions">${row.stock_status === "UNTRACKED" ? `<button class="button button-quiet button-small" data-action="onboard-inventory" data-id="${row.vehicle_id}">Onboard with evidence</button>` : `<button class="button button-quiet button-small" data-action="set-inventory-asking-price" data-id="${row.vehicle_id}" data-price="${row.asking_price ?? ""}">${row.asking_price == null ? "Set asking price" : "Edit price"}</button>${["AVAILABLE", "UNDER_MAINTENANCE"].includes(row.stock_status) ? `<button class="button button-quiet button-small" data-action="toggle-inventory" data-id="${row.vehicle_id}" data-status="${row.stock_status}">${row.stock_status === "AVAILABLE" ? "Mark maintenance" : "Mark available"}</button>` : ""}`}</div></td>` : ""}</tr>`).join("")}</tbody></table></div>`;
   }
   if (kind === "purchases" || kind === "sales") {
     const purchase = kind === "purchases";
@@ -902,6 +902,29 @@ async function saveCommerce(event) {
     button.disabled = false;
     button.textContent = "Submit";
   }
+}
+
+async function setInventoryAskingPrice(vehicleId, currentPrice) {
+  const entered = window.prompt(
+    "Enter asking price in PKR. Leave blank to clear the listed price.",
+    currentPrice || ""
+  );
+  if (entered === null) return;
+  const normalized = entered.trim();
+  let askingPrice = null;
+  if (normalized !== "") {
+    askingPrice = Number(normalized);
+    if (!Number.isFinite(askingPrice) || askingPrice < 0) {
+      toast("Enter a valid non-negative price in PKR.", "error");
+      return;
+    }
+  }
+  await api(`/api/inventory/${vehicleId}/asking-price`, {
+    method: "PATCH",
+    body: JSON.stringify({ asking_price: askingPrice }),
+  });
+  toast(askingPrice === null ? "Asking price cleared." : "Asking price updated.");
+  await renderPage();
 }
 
 async function toggleInventoryStatus(vehicleId, currentStatus) {
@@ -1681,6 +1704,7 @@ function bindEvents() {
       else if (action === "set-payment-status") await setPaymentStatus(id, nav.dataset.status);
       else if (action === "onboard-inventory") await openCommerceForm("inventory", id);
       else if (action === "toggle-inventory") await toggleInventoryStatus(id, nav.dataset.status);
+      else if (action === "set-inventory-asking-price") await setInventoryAskingPrice(id, nav.dataset.price);
       else if (action === "add-transaction-item") addTransactionItem();
       else if (action === "remove-transaction-line") {
         if ($("#transaction-lines").querySelectorAll(".transaction-line").length > 1) nav.closest(".transaction-line").remove();
