@@ -477,7 +477,7 @@ async function renderDashboard(page) {
       ${kpi("Active owners", metrics.active_owners ?? "—", "current ownership links", "users")}
       ${kpi("Expiring documents", metrics.expiring_documents ?? "—", "due in the next 30 days", "file", metrics.expiring_documents ? "warning" : "")}
       ${hasPermission("financial.read") ? kpi("Maintenance this month", moneyValue(metrics.maintenance_cost_month), "service + repair spend", "wrench") : ""}
-      ${kpi("Mileage flags", metrics.mileage_anomalies ?? "—", "odometer drops detected", "shield", metrics.mileage_anomalies ? "warning" : "")}
+      ${kpi("Mileage Anomalies", metrics.mileage_anomalies ?? "—", "odometer drops detected", "shield", metrics.mileage_anomalies ? "warning" : "")}
     </section>
     <section class="dashboard-grid">
       <div class="dashboard-left">
@@ -492,7 +492,8 @@ async function renderDashboard(page) {
 }
 
 function kpi(label, value, sub, symbol, stateClass = "") {
-  return `<article class="kpi"><div class="kpi-top"><span>${esc(label)}</span><span class="kpi-icon ${stateClass}">${icon(symbol)}</span></div><strong>${esc(value)}</strong><small>${esc(sub)}</small></article>`;
+  const valueClass = String(value ?? "").startsWith("PKR ") ? "kpi-value-money" : "kpi-value";
+  return `<article class="kpi"><div class="kpi-top"><span>${esc(label)}</span><span class="kpi-icon ${stateClass}">${icon(symbol)}</span></div><strong class="${valueClass}">${esc(value)}</strong><small>${esc(sub)}</small></article>`;
 }
 
 function statusBadge(value) {
