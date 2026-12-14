@@ -467,7 +467,8 @@ async function renderDashboard(page) {
       ${kpi("Fleet vehicles", metrics.total_vehicles, "registered records", "car")}
       ${kpi("Available inventory", metrics.available_inventory ?? "—", "ready for sale", "car")}
       ${kpi("Sold vehicles", metrics.sold_inventory ?? "—", "completed sales", "check")}
-      ${kpi("Under maintenance", metrics.under_maintenance_inventory ?? "—", "maintenance stock", "wrench")}
+      ${kpi("Under Maintenance", metrics.under_maintenance_inventory ?? "—", "vehicles currently in workshop", "wrench")}
+            ${kpi("Maintenance Due", metrics.maintenance_due_count ?? "—", "overdue by recorded service date or mileage", "calendar", metrics.maintenance_due_count ? "warning" : "")}
       ${kpi("Purchase / Sale / Payment", `${metrics.purchase_count ?? 0} / ${metrics.sale_count ?? 0} / ${metrics.payment_count ?? 0}`, "persisted transaction records", "file")}
       ${hasPermission("financial.read") ? kpi("Customer collections", moneyValue(metrics.customer_collections), "completed customer payments", "check") : ""}
       ${hasPermission("financial.read") ? kpi("Customer due", moneyValue(metrics.customer_balance_due), "outstanding customer balances", "users") : ""}
@@ -477,7 +478,7 @@ async function renderDashboard(page) {
       ${kpi("Active owners", metrics.active_owners ?? "—", "current ownership links", "users")}
       ${kpi("Expiring documents", metrics.expiring_documents ?? "—", "due in the next 30 days", "file", metrics.expiring_documents ? "warning" : "")}
       ${hasPermission("financial.read") ? kpi("Maintenance this month", moneyValue(metrics.maintenance_cost_month), "service + repair spend", "wrench") : ""}
-      ${kpi("Service Due", metrics.maintenance_schedule_enabled ? (metrics.mileage_anomalies ?? 0) : "—", metrics.maintenance_schedule_enabled ? "overdue by recorded service date or mileage" : "schedule migration pending", "shield", metrics.mileage_anomalies ? "warning" : "")}
+      ${kpi("Mileage Anomalies", metrics.mileage_anomalies ?? "—", "odometer reading lower than previous record", "activity", metrics.mileage_anomalies ? "warning" : "")}
     </section>
     ${!metrics.maintenance_schedule_enabled ? `<section class="panel"><div class="panel-content"><b>Service schedule tracking needs a database update</b><p>The main dashboard is available. Apply the additive migration 010_service_due_schedule.sql to enable due-date and due-mileage tracking. Existing service history is preserved.</p></div></section>` : ""}
     ${Array.isArray(data.kpis.maintenance_due) && data.kpis.maintenance_due.length ? `<section class="panel"><header class="panel-heading"><div><h2>Vehicles due for service</h2><p>Based only on next-service dates or odometer limits recorded in service history.</p></div><a class="button button-quiet button-small" href="#services" data-go="services">Service records ${icon("arrow")}</a></header><div class="table-wrap"><table class="data-table"><thead><tr><th>Vehicle</th><th>Status</th><th>Current km</th><th>Due date</th><th>Due km</th><th>Reason</th></tr></thead><tbody>${data.kpis.maintenance_due.map(item => `<tr><td><span class="table-primary">${esc(item.registration_no)}</span><small>${esc(`${item.brand || ""} ${item.model || ""}`.trim())}</small></td><td>${statusBadge(item.stock_status || "UNTRACKED")}</td><td>${esc(item.current_mileage ?? "—")}</td><td>${esc(dateValue(item.next_service_due_date))}</td><td>${esc(item.next_service_due_mileage ?? "—")}</td><td>${esc(String(item.due_reason || "").replaceAll("_", " "))}</td></tr>`).join("")}</tbody></table></div></section>` : ""}
