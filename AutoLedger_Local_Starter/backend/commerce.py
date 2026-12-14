@@ -22,6 +22,7 @@ from backend.commerce_schemas import (
     CustomerResponse,
     InventoryListResponse,
     InventoryOnboard,
+    InventoryAskingPriceUpdate,
     InventoryResponse,
     InventoryStatusUpdate,
     PaymentCreate,
@@ -1798,6 +1799,55 @@ def get_inventory_item(vehicle_id: int, user=Depends(require_permissions("invent
                 user["business_id"],
                 _include_unassigned(user),
             )
+    finally:
+        conn.close()
+
+
+@router.patch("/inventory/{vehicle_id}/asking-price", response_model=InventoryResponse)
+def update_inventory_asking_price(
+    vehicle_id: int,
+    payload: InventoryAskingPriceUpdate,
+    user=Depends(require_permissions("inventory.manage")),
+):
+    conn = get_connection()
+    try:
+        with conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                _require_commerce_schema(cur)
+                _set_actor(cur, user["user_id"])
+                _set_business(cur, user["business_id"])
+                cur.execute(
+                    """
+                    SELECT vehicle_id
+                    FROM vehicle_inventory
+                    WHERE vehicle_id = %s AND business_id = %s
+                    FOR UPDATE
+                    """,
+                    (vehicle_id, user["business_id"]),
+                )
+                if cur.fetchone() is None:
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Vehicle is not onboarded into this business inventory.",
+                    )
+                cur.execute(
+                    """
+                    UPDATE vehicle_inventory
+                    SET asking_price = %s, updated_at = CURRENT_TIMESTAMP
+                    WHERE vehicle_id = %s AND business_id = %s
+                    """,
+                    (payload.asking_price, vehicle_id, user["business_id"]),
+                )
+                _audit(
+                    cur,
+                    user["user_id"],
+                    user["business_id"],
+                    "UPDATE",
+                    "vehicle_inventory",
+                    vehicle_id,
+                    ["asking_price"],
+                )
+                return _inventory_item(cur, vehicle_id, user["business_id"])
     finally:
         conn.close()
 
