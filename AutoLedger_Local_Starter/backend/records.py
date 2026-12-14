@@ -66,7 +66,7 @@ RESOURCE_QUERIES = {
         "order": "ow.start_date DESC",
     },
     "services": {
-        "select": "SELECT sr.service_id AS record_id, sr.vehicle_id, v.registration_no, v.brand, v.model, sr.service_date AS event_date, sr.service_type AS category, sr.mileage, sr.workshop_name, sr.cost, sr.notes, sr.next_service_due_date, sr.next_service_due_mileage",
+        "select": "SELECT sr.service_id AS record_id, sr.vehicle_id, v.registration_no, v.brand, v.model, sr.service_date AS event_date, sr.service_type AS category, sr.mileage, sr.workshop_name, sr.cost, sr.notes, to_jsonb(sr)->>'next_service_due_date' AS next_service_due_date, to_jsonb(sr)->>'next_service_due_mileage' AS next_service_due_mileage",
         "from": "FROM service_records sr JOIN vehicles v USING(vehicle_id)",
         "scope": "sr.business_id = %s",
         "search": ["v.registration_no", "v.brand", "sr.service_type", "sr.workshop_name"],
