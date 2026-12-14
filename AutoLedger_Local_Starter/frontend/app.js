@@ -477,7 +477,7 @@ async function renderDashboard(page) {
       ${kpi("Active owners", metrics.active_owners ?? "—", "current ownership links", "users")}
       ${kpi("Expiring documents", metrics.expiring_documents ?? "—", "due in the next 30 days", "file", metrics.expiring_documents ? "warning" : "")}
       ${hasPermission("financial.read") ? kpi("Maintenance this month", moneyValue(metrics.maintenance_cost_month), "service + repair spend", "wrench") : ""}
-      ${kpi("Mileage flags", metrics.mileage_anomalies ?? "—", "odometer drops detected", "shield", metrics.mileage_anomalies ? "warning" : "")}
+      ${kpi("Service Due", metrics.mileage_anomalies ?? "—", "overdue by recorded service date or mileage", "shield", metrics.mileage_anomalies ? "warning" : "")}
     </section>
     <section class="dashboard-grid">
       <div class="dashboard-left">
@@ -985,7 +985,7 @@ async function renderVehicles(page) {
 const columns = {
   owners: [["owner_id", "ID"], ["full_name", "Owner"], ["email", "Email"], ["phone", "Phone"], ["active_vehicles", "Active vehicles"], ["created_at", "Added"]],
   ownership: [["registration_no", "Vehicle"], ["owner_name", "Owner"], ["ownership_status", "Status"], ["start_date", "Start date"], ["end_date", "End date"]],
-  services: [["registration_no", "Vehicle"], ["event_date", "Date"], ["category", "Service"], ["mileage", "Odometer"], ["workshop_name", "Workshop"], ["cost", "Cost"]],
+  services: [["registration_no", "Vehicle"], ["event_date", "Date"], ["category", "Service"], ["mileage", "Odometer"], ["next_service_due_date", "Next due date"], ["next_service_due_mileage", "Next due km"], ["workshop_name", "Workshop"], ["cost", "Cost"]],
   repairs: [["registration_no", "Vehicle"], ["event_date", "Date"], ["category", "Repair"], ["workshop_name", "Workshop"], ["cost", "Cost"], ["description", "Details"]],
   mileage: [["registration_no", "Vehicle"], ["event_date", "Date"], ["mileage", "Odometer"], ["source", "Source"]],
   documents: [["registration_no", "Vehicle"], ["document_type", "Document"], ["document_number", "Reference"], ["issue_date", "Issued"], ["expiry_date", "Expiry"], ["status", "Status"]],
@@ -1008,7 +1008,7 @@ const recordPage = {
 
 const recordForms = {
   owners: { title: "Add owner", fields: [["full_name", "Full name", "text", true], ["email", "Email", "email", false], ["phone", "Phone", "tel", false]] },
-  services: { title: "Add service record", fields: [["vehicle_id", "Vehicle ID", "number", true], ["service_date", "Service date", "date", true], ["service_type", "Service type", "text", true], ["mileage", "Odometer km", "number", false], ["workshop_name", "Workshop", "text", false], ["cost", "Cost (PKR)", "number", false], ["notes", "Notes", "text", false]] },
+  services: { title: "Add service record", fields: [["vehicle_id", "Vehicle ID", "number", true], ["service_date", "Service date", "date", true], ["service_type", "Service type", "text", true], ["mileage", "Odometer km", "number", false], ["next_service_due_date", "Next service due date", "date", false], ["next_service_due_mileage", "Next service due mileage (km)", "number", false], ["workshop_name", "Workshop", "text", false], ["cost", "Cost (PKR)", "number", false], ["notes", "Notes", "text", false]] },
   repairs: { title: "Add repair record", fields: [["vehicle_id", "Vehicle ID", "number", true], ["repair_date", "Repair date", "date", true], ["repair_type", "Repair type", "text", true], ["workshop_name", "Workshop", "text", false], ["cost", "Cost (PKR)", "number", false], ["description", "Description", "text", false]] },
   mileage: { title: "Add odometer reading", fields: [["vehicle_id", "Vehicle ID", "number", true], ["recorded_date", "Reading date", "date", true], ["mileage", "Odometer km", "number", true], ["source", "Source", "select:OWNER,SERVICE,INSPECTION,DEALER,OTHER", true]] },
   documents: { title: "Add document", fields: [["vehicle_id", "Vehicle ID", "number", true], ["document_type", "Document type", "text", true], ["document_number", "Reference number", "text", false], ["issue_date", "Issue date", "date", false], ["expiry_date", "Expiry date", "date", false], ["status", "Status", "select:VALID,PENDING,EXPIRED,CANCELLED", true]] },
