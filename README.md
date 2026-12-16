@@ -115,7 +115,7 @@ The health endpoint should report whether the API and database connection are av
 ## Project Links
 
 - **GitHub repository:** https://github.com/tabbassamrabia68-code/Auto_Legder
-- **Project website:** https://auto-legder-88ax.vercel.app
+- **Live project website:** https://auto-legder-git-main-rabia-tabbassam.vercel.app
 
 ## Developer
 
